@@ -101,28 +101,47 @@ async function postChat(settings, body, signal) {
 // Baca stream SSE dari DeepSeek (atau API lain yang formatnya sama)
 async function streamCompletion(settings, body, signal, onEvent) {
   const isOfficial = /(^|\.)deepseek\.com$/i.test(new URL(settings.baseUrl).hostname);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isGatewayErr = (st) => [500, 502, 503, 504, 520, 521, 522, 523, 524].includes(st);
   let res;
   if (compatUrls.has(settings.baseUrl)) {
     res = await postChat(settings, stripDeepSeekExtras(body), signal);
   } else {
     res = await postChat(settings, body, signal);
-    // Server pihak ketiga sering menolak parameter khusus DeepSeek: coba lagi tanpa parameter itu
-    if (!isOfficial && [400, 422].includes(res.status)) {
+    // Server pihak ketiga sering menolak parameter khusus DeepSeek (kadang malah error 5xx):
+    // coba lagi tanpa parameter itu
+    if (!isOfficial && ([400, 422].includes(res.status) || isGatewayErr(res.status))) {
       await res.text().catch(() => '');
+      onEvent({ type: 'notice', text: `Server membalas ${res.status}, mencoba lagi dalam mode kompatibel…` });
       const retry = await postChat(settings, stripDeepSeekExtras(body), signal);
       if (retry.ok) compatUrls.add(settings.baseUrl);
       res = retry;
     }
   }
+  // Server sedang gangguan sementara: coba ulang maksimal 2x dengan jeda
+  for (let attempt = 1; attempt <= 2 && isGatewayErr(res.status) && !signal.aborted; attempt++) {
+    await res.text().catch(() => '');
+    onEvent({ type: 'notice', text: `Server sedang bermasalah (${res.status}), coba ulang ${attempt}/2…` });
+    await sleep(3000 * attempt);
+    const b2 = compatUrls.has(settings.baseUrl) || !isOfficial ? stripDeepSeekExtras(body) : body;
+    res = await postChat(settings, b2, signal);
+  }
   if (!res.ok) {
     let text = await res.text().catch(() => '');
     try { text = JSON.parse(text).error?.message || text; } catch {}
+    // Halaman error HTML (mis. Cloudflare): ambil judulnya saja
+    if (/^\s*</.test(text)) {
+      const t = /<title>([^<]*)<\/title>/i.exec(text);
+      text = (t ? t[1].trim() : 'halaman error HTML') + ' (balasan HTML dari server, bukan dari AI)';
+    }
+    const host = new URL(settings.baseUrl).hostname;
     const hint =
       res.status === 401 ? ' (API key salah)' :
       res.status === 402 ? ' (saldo/kuota API habis)' :
       res.status === 404 ? ` (cek nama model "${body.model}" di Pengaturan → klik Muat daftar; atau cek Base URL, mungkin perlu /v1 di akhir)` :
-      res.status === 429 ? ' (terlalu banyak request, tunggu sebentar)' : '';
-    throw new Error(`API error ${res.status}${hint}: ${String(text).slice(0, 800)}`);
+      res.status === 429 ? ' (terlalu banyak request, tunggu sebentar)' :
+      isGatewayErr(res.status) ? ` (server ${host} sedang gangguan atau gagal memproses permintaan. Coba lagi beberapa menit lagi, matikan Mode berpikir, atau hubungi penyedia API)` : '';
+    throw new Error(`API error ${res.status}${hint}: ${String(text).slice(0, 600)}`);
   }
 
   const msg = { role: 'assistant', content: '', reasoning_content: '', tool_calls: [] };

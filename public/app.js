@@ -502,6 +502,10 @@
         finishSegment();
         showError(ev.message);
         break;
+      case 'notice':
+        if (state.seg) state.seg.typing.title = ev.text;
+        showError('⏳ ' + ev.text, true);
+        break;
       case 'usage':
         if (state.usageInfo) state.usageInfo.usage = ev.usage;
         updateUsageBadge();
