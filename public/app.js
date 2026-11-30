@@ -764,9 +764,13 @@
     const btn = $('#loadModelsBtn');
     btn.disabled = true;
     try {
-      // simpan key dulu kalau baru diketik
+      // simpan API key + Base URL dulu, supaya daftar model diambil dari server yang benar
+      const patch = { baseUrl: $('#sBaseUrl').value.trim() || 'https://api.deepseek.com' };
       const k = $('#sApiKey').value;
-      if (k && !k.includes('•')) state.settings = await api('/api/settings', { method: 'POST', body: { apiKey: k } });
+      if (k && !k.includes('•')) patch.apiKey = k;
+      state.settings = await api('/api/settings', { method: 'POST', body: patch });
+      $('#sBaseUrl').value = state.settings.baseUrl;
+      await loadSettings();
       const { models } = await api('/api/models');
       $('#modelList').innerHTML = models.map((m) => `<option value="${esc(m)}">`).join('');
       const cur = $('#sModel').value.trim();
