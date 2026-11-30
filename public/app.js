@@ -606,8 +606,8 @@
     btn.classList.toggle('warn', budget > 0 && pct >= 80 && pct < 100);
     btn.classList.toggle('over', budget > 0 && pct >= 100);
     $('#usageText').textContent = budget
-      ? `🪙 ${fmtShort(used)} / ${fmtShort(budget)} · sisa ${fmtShort(left)}`
-      : `🪙 ${fmtShort(used)} token terpakai`;
+      ? `💰 ${fmtShort(used)} / ${fmtShort(budget)} · sisa ${fmtShort(left)}`
+      : `💰 ${fmtShort(used)} token terpakai`;
     $('#usageFill').style.width = (budget ? Math.min(100, pct) : 0) + '%';
     $('.usage-bar', btn).classList.toggle('hidden', !budget);
     renderBanner();
@@ -765,7 +765,13 @@
       if (k && !k.includes('•')) state.settings = await api('/api/settings', { method: 'POST', body: { apiKey: k } });
       const { models } = await api('/api/models');
       $('#modelList').innerHTML = models.map((m) => `<option value="${esc(m)}">`).join('');
-      $('#settingsMsg').textContent = 'Model tersedia: ' + models.join(', ');
+      const cur = $('#sModel').value.trim();
+      if (models.length && !models.includes(cur)) {
+        $('#sModel').value = models[0];
+        $('#settingsMsg').textContent = `Model diganti ke ${models[0]} (model "${cur}" tidak tersedia). Klik Simpan. Tersedia: ${models.join(', ')}`;
+      } else {
+        $('#settingsMsg').textContent = 'Model tersedia: ' + models.join(', ');
+      }
       loadBalance();
     } catch (e) {
       $('#settingsMsg').textContent = '❌ ' + e.message;

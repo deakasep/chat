@@ -120,7 +120,7 @@ async function streamCompletion(settings, body, signal, onEvent) {
     const hint =
       res.status === 401 ? ' (API key salah)' :
       res.status === 402 ? ' (saldo/kuota API habis)' :
-      res.status === 404 ? ' (alamat tidak ditemukan: cek Base URL, mungkin perlu /v1 di akhir, dan cek nama model)' :
+      res.status === 404 ? ` (cek nama model "${body.model}" di Pengaturan → klik Muat daftar; atau cek Base URL, mungkin perlu /v1 di akhir)` :
       res.status === 429 ? ' (terlalu banyak request, tunggu sebentar)' : '';
     throw new Error(`API error ${res.status}${hint}: ${String(text).slice(0, 800)}`);
   }
@@ -187,7 +187,7 @@ async function runAgent(ctx) {
     if (b.tokenBudget > 0 && b.stopWhenBudgetExceeded) {
       const used = storage.getUsage().total;
       if (used >= b.tokenBudget) {
-        throw new Error(`🪙 Kuota token habis: terpakai ${used.toLocaleString('id-ID')} dari ${b.tokenBudget.toLocaleString('id-ID')} token. Tambah kuota atau reset penghitung di menu Pemakaian token.`);
+        throw new Error(`💰 Kuota token habis: terpakai ${used.toLocaleString('id-ID')} dari ${b.tokenBudget.toLocaleString('id-ID')} token. Tambah kuota atau reset penghitung di menu Pemakaian token.`);
       }
     }
     const body = {
