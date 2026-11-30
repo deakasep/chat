@@ -177,6 +177,12 @@ async function route(req, res) {
     }
   }
 
+  if (p === '/api/usage' && m === 'GET') {
+    const s = storage.getSettings();
+    return send(res, 200, { usage: storage.getUsage(), budget: s.tokenBudget, stopWhenBudgetExceeded: s.stopWhenBudgetExceeded, today: storage.localDay() });
+  }
+  if (p === '/api/usage/reset' && m === 'POST') return send(res, 200, { usage: storage.resetUsage() });
+
   if (p === '/api/chats' && m === 'GET') return send(res, 200, storage.listChats());
   if (p === '/api/chats' && m === 'POST') return send(res, 200, storage.createChat());
 

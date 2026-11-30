@@ -18,6 +18,7 @@
       <div id="chatList" class="chat-list"></div>
       <div class="sidebar-footer">
         <div id="envBadge" class="env-badge"></div>
+        <button id="usageBtn2" class="btn-ghost">🪙 Pemakaian token</button>
         <button id="settingsBtn" class="btn-ghost">⚙️ Pengaturan</button>
       </div>
     </aside>
@@ -26,6 +27,10 @@
       <header class="topbar">
         <button id="menuBtn" class="btn-icon" title="Menu">☰</button>
         <div id="chatTitle" class="chat-title">Chat baru</div>
+        <button id="usageBtn" class="usage-badge" title="Pemakaian token (klik untuk detail)">
+          <span id="usageText">🪙 0 token</span>
+          <span class="usage-bar"><span id="usageFill"></span></span>
+        </button>
         <div id="modeBadge" class="mode-badge" title="Mode izin (ubah di Pengaturan)"></div>
       </header>
 
@@ -117,6 +122,53 @@
       <div class="modal-foot">
         <span id="settingsMsg" class="muted small"></span>
         <button id="saveSettingsBtn" class="btn-primary">Simpan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pemakaian token -->
+  <div id="usageModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>🪙 Pemakaian token</h2>
+        <button class="btn-icon" data-close>✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="u-hero">
+          <div class="u-big" id="uUsed">0</div>
+          <div class="muted" id="uOf">token terpakai</div>
+          <div class="u-bar"><span id="uFill"></span></div>
+          <div class="u-left" id="uLeft"></div>
+        </div>
+        <div class="u-grid">
+          <div class="u-card"><div class="label">Hari ini</div><div class="u-num" id="uToday">0</div></div>
+          <div class="u-card"><div class="label">Chat ini</div><div class="u-num" id="uChat">0</div></div>
+          <div class="u-card"><div class="label">Rata-rata / pesan</div><div class="u-num" id="uAvg">0</div></div>
+          <div class="u-card"><div class="label">Jumlah request</div><div class="u-num" id="uReq">0</div></div>
+        </div>
+        <div class="u-detail" id="uDetail"></div>
+        <div>
+          <div class="label" style="margin-bottom:6px">7 hari terakhir</div>
+          <div id="uDays" class="u-days"></div>
+        </div>
+        <div id="uBalance" class="muted small"></div>
+        <div class="row">
+          <label class="field grow">
+            <span>Kuota token kamu</span>
+            <input id="uBudget" placeholder="mis. 100jt atau 100000000 (kosong = tanpa batas)" />
+            <small>Boleh tulis <b>100jt</b>, <b>500rb</b>, <b>1M</b> (miliar), atau angka biasa.</small>
+          </label>
+        </div>
+        <label class="check">
+          <input id="uStop" type="checkbox" />
+          <span>Hentikan AI otomatis kalau kuota habis</span>
+        </label>
+        <div class="muted small">ℹ️ Saldo asli DeepSeek berupa uang (bukan token). Kuota di sini adalah batas yang kamu tentukan sendiri untuk berjaga-jaga. Token masuk yang <b>cache hit</b> biasanya jauh lebih murah.</div>
+      </div>
+      <div class="modal-foot">
+        <button id="uReset" class="btn-reject">Reset penghitung</button>
+        <span id="uMsg" class="muted small"></span>
+        <button id="uSave" class="btn-primary">Simpan kuota</button>
       </div>
     </div>
   </div>

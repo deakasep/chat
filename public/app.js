@@ -114,8 +114,16 @@
     const toolResults = new Map();
     for (const m of msgs) if (m.role === 'tool') toolResults.set(m.tool_call_id, m);
 
+    let turnMsgs = [];
+    const flushTurn = () => {
+      const u = sumUsage(turnMsgs);
+      if (u.requests && state.turn) state.turn.append(turnFooter(u));
+      turnMsgs = [];
+    };
     for (const m of msgs) {
+      if (m.role === 'assistant') turnMsgs.push(m);
       if (m.role === 'user') {
+        flushTurn();
         addUser(m);
       } else if (m.role === 'assistant') {
         const turn = ensureTurn();
@@ -130,6 +138,7 @@
         }
       }
     }
+    flushTurn();
     scrollBottom(true);
   }
 
@@ -493,9 +502,20 @@
         finishSegment();
         showError(ev.message);
         break;
-      case 'done':
+      case 'usage':
+        if (state.usageInfo) state.usageInfo.usage = ev.usage;
+        updateUsageBadge();
+        break;
+      case 'done': {
         finishSegment();
+        const msgs = state.chat?.messages || [];
+        let k = msgs.length - 1;
+        while (k >= 0 && msgs[k].role !== 'user') k--;
+        const u = sumUsage(msgs.slice(k + 1));
+        if (u.requests && state.turn?.isConnected) { state.turn.append(turnFooter(u)); scrollBottom(); }
+      }
         if (ev.aborted) showError('⏹ Dihentikan.', true);
+        loadUsage();
         break;
     }
   }
@@ -540,6 +560,139 @@
     });
   }
 
+  // ---------------- Pemakaian token ----------------
+  const fmtNum = (n) => Number(n || 0).toLocaleString('id-ID');
+  function fmtShort(n) {
+    n = Number(n || 0);
+    const f = (x) => x.toLocaleString('id-ID', { maximumFractionDigits: x < 10 ? 2 : 1 });
+    if (n >= 1e9) return f(n / 1e9) + ' M';
+    if (n >= 1e6) return f(n / 1e6) + ' jt';
+    if (n >= 1e3) return f(n / 1e3) + ' rb';
+    return String(n);
+  }
+  function parseBudget(str) {
+    const t = String(str || '').trim().toLowerCase().replace(/\s+/g, '');
+    if (!t) return 0;
+    const m = /^([\d.,]+)(jt|juta|rb|ribu|k|m|miliar|b)?$/.exec(t);
+    if (!m) return NaN;
+    let num = m[2] ? parseFloat(m[1].replace(/\./g, '').replace(',', '.')) : parseInt(m[1].replace(/[.,]/g, ''), 10);
+    const mult = { jt: 1e6, juta: 1e6, rb: 1e3, ribu: 1e3, k: 1e3, m: 1e9, miliar: 1e9, b: 1e9 }[m[2]] || 1;
+    return Math.round(num * mult);
+  }
+  function sumUsage(msgs) {
+    const t = { total: 0, prompt: 0, completion: 0, cacheHit: 0, reasoning: 0, requests: 0 };
+    for (const m of msgs) {
+      if (m.role !== 'assistant' || !m.usage) continue;
+      for (const k of ['total', 'prompt', 'completion', 'cacheHit', 'reasoning']) t[k] += m.usage[k] || 0;
+      t.requests++;
+    }
+    return t;
+  }
+  function turnFooter(u) {
+    const el = h('div', 'turn-usage');
+    el.textContent = `📊 ${fmtNum(u.total)} token · masuk ${fmtNum(u.prompt)}${u.cacheHit ? ` (cache ${fmtNum(u.cacheHit)})` : ''} · keluar ${fmtNum(u.completion)}${u.reasoning ? ` (berpikir ${fmtNum(u.reasoning)})` : ''}${u.requests > 1 ? ` · ${u.requests} langkah` : ''}`;
+    el.title = 'Token yang dipakai untuk menjawab pesan ini (semua langkah termasuk tools).';
+    return el;
+  }
+  function budgetState() {
+    const used = state.usageInfo?.usage?.total || 0;
+    const budget = state.settings?.tokenBudget || 0;
+    const pct = budget ? (used / budget) * 100 : 0;
+    return { used, budget, pct, left: Math.max(0, budget - used) };
+  }
+  function updateUsageBadge() {
+    const { used, budget, pct, left } = budgetState();
+    const btn = $('#usageBtn');
+    btn.classList.toggle('warn', budget > 0 && pct >= 80 && pct < 100);
+    btn.classList.toggle('over', budget > 0 && pct >= 100);
+    $('#usageText').textContent = budget
+      ? `🪙 ${fmtShort(used)} / ${fmtShort(budget)} · sisa ${fmtShort(left)}`
+      : `🪙 ${fmtShort(used)} token terpakai`;
+    $('#usageFill').style.width = (budget ? Math.min(100, pct) : 0) + '%';
+    $('.usage-bar', btn).classList.toggle('hidden', !budget);
+    renderBanner();
+  }
+  async function loadUsage() {
+    try { state.usageInfo = await api('/api/usage'); updateUsageBadge(); } catch {}
+  }
+  async function openUsage() {
+    await loadUsage();
+    const u = state.usageInfo.usage;
+    const { used, budget, pct, left } = budgetState();
+    $('#uUsed').textContent = fmtNum(used);
+    $('#uOf').textContent = budget ? `token terpakai dari ${fmtNum(budget)} (${pct.toLocaleString('id-ID', { maximumFractionDigits: 1 })}%)` : 'token terpakai (kuota belum diatur)';
+    const bar = $('#uFill').parentElement;
+    bar.classList.toggle('warn', pct >= 80 && pct < 100);
+    bar.classList.toggle('over', pct >= 100);
+    bar.classList.toggle('hidden', !budget);
+    $('#uFill').style.width = Math.min(100, pct) + '%';
+    $('#uLeft').textContent = budget ? (pct >= 100 ? '⛔ Kuota habis' : `Sisa ${fmtNum(left)} token`) : '';
+    const today = u.days?.[state.usageInfo.today]?.total || 0;
+    $('#uToday').textContent = fmtShort(today);
+    $('#uChat').textContent = fmtShort(sumUsage(state.chat?.messages || []).total);
+    $('#uAvg').textContent = fmtShort(u.requests ? Math.round(u.total / u.requests) : 0);
+    $('#uReq').textContent = fmtNum(u.requests);
+    $('#uDetail').innerHTML =
+      `📥 Token masuk (pertanyaan + riwayat + hasil tools): <b>${fmtNum(u.prompt)}</b>` +
+      (u.cacheHit ? ` · cache hit ${fmtNum(u.cacheHit)}` : '') +
+      `<br>📤 Token keluar (jawaban AI): <b>${fmtNum(u.completion)}</b>` +
+      (u.reasoning ? ` · termasuk berpikir ${fmtNum(u.reasoning)}` : '') +
+      `<br>🗓️ Dihitung sejak ${new Date(u.since).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}`;
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 864e5);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      days.push([d, u.days?.[key]?.total || 0]);
+    }
+    const max = Math.max(1, ...days.map((x) => x[1]));
+    $('#uDays').innerHTML = days.map(([d, n]) =>
+      `<div class="u-day"><span>${d.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' })}</span><span><span class="b" style="display:block;width:${(n / max) * 100}%"></span></span><span class="n">${fmtNum(n)}</span></div>`).join('');
+    $('#uBudget').value = budget ? fmtNum(budget) : '';
+    $('#uStop').checked = state.settings?.stopWhenBudgetExceeded !== false;
+    $('#uMsg').textContent = '';
+    $('#uBalance').textContent = '';
+    $('#usageModal').classList.remove('hidden');
+    try {
+      const b = await api('/api/balance');
+      const info = (b.balance_infos || []).map((x) => `${x.total_balance} ${x.currency}`).join(', ');
+      if (info) $('#uBalance').textContent = '💰 Saldo asli di akun DeepSeek: ' + info;
+    } catch {}
+  }
+  async function saveBudget() {
+    const v = parseBudget($('#uBudget').value);
+    if (Number.isNaN(v)) { $('#uMsg').textContent = '❌ Format kuota tidak dikenali'; return; }
+    state.settings = await api('/api/settings', { method: 'POST', body: { tokenBudget: v, stopWhenBudgetExceeded: $('#uStop').checked } });
+    $('#uMsg').textContent = '✅ Tersimpan';
+    updateUsageBadge();
+    openUsage();
+  }
+  async function resetUsage() {
+    if (!confirm('Reset penghitung token ke 0?\n(Misalnya setelah kamu top up / beli kuota baru.)')) return;
+    await api('/api/usage/reset', { method: 'POST' });
+    openUsage();
+  }
+
+  function renderBanner() {
+    const s = state.settings;
+    if (!s) return;
+    if (!s.hasApiKey) {
+      els.banner.innerHTML = '🔑 API key DeepSeek belum diisi. <button id="bannerBtn">Isi sekarang</button>';
+      els.banner.classList.remove('hidden');
+      $('#bannerBtn').onclick = openSettings;
+      return;
+    }
+    const { budget, pct, left } = budgetState();
+    if (budget && pct >= 80) {
+      els.banner.innerHTML = pct >= 100
+        ? `⛔ Kuota token habis (${fmtShort(budget)}).${s.stopWhenBudgetExceeded ? ' AI tidak akan menjawab sampai kuota ditambah atau di-reset.' : ''} <button id="bannerBtn">Atur kuota</button>`
+        : `⚠️ Kuota token tinggal ${fmtShort(left)} (${(100 - pct).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%). <button id="bannerBtn">Lihat detail</button>`;
+      els.banner.classList.remove('hidden');
+      $('#bannerBtn').onclick = openUsage;
+      return;
+    }
+    els.banner.classList.add('hidden');
+  }
+
   // ---------------- Pengaturan ----------------
   async function loadSettings() {
     state.settings = await api('/api/settings');
@@ -547,11 +700,7 @@
     const modes = { ask: '✋ Tanya semua', smart: '🛡️ Mode pintar', auto: '⚠️ Full otomatis' };
     els.modeBadge.textContent = modes[s.approvalMode] + ' · ' + s.model;
     els.modeBadge.classList.toggle('auto', s.approvalMode === 'auto');
-    if (!s.hasApiKey) {
-      els.banner.innerHTML = '🔑 API key DeepSeek belum diisi. <button id="bannerBtn">Isi sekarang</button>';
-      els.banner.classList.remove('hidden');
-      $('#bannerBtn').onclick = openSettings;
-    } else els.banner.classList.add('hidden');
+    updateUsageBadge();
   }
 
   function openSettings() {
@@ -655,12 +804,19 @@
   els.settingsBtn.onclick = openSettings;
   els.menuBtn.onclick = () => els.sidebar.classList.toggle('open');
   $('#saveSettingsBtn').onclick = saveSettings;
+  $('#usageBtn').onclick = openUsage;
+  $('#usageBtn2').onclick = openUsage;
+  $('#uSave').onclick = saveBudget;
+  $('#uReset').onclick = resetUsage;
+  $('#usageModal').addEventListener('click', (e) => {
+    if (e.target.id === 'usageModal' || e.target.hasAttribute('data-close')) $('#usageModal').classList.add('hidden');
+  });
   $('#loadModelsBtn').onclick = loadModels;
   els.modal.addEventListener('click', (e) => {
     if (e.target === els.modal || e.target.hasAttribute('data-close')) els.modal.classList.add('hidden');
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { els.modal.classList.add('hidden'); els.lightbox.classList.add('hidden'); }
+    if (e.key === 'Escape') { els.modal.classList.add('hidden'); $('#usageModal').classList.add('hidden'); els.lightbox.classList.add('hidden'); }
   });
   
   // Tombol salin kode & lightbox gambar
@@ -680,7 +836,7 @@
 
   // ---------------- Mulai ----------------
   (async () => {
-    await Promise.all([loadSettings(), loadChats(), loadEnv()]);
+    await Promise.all([loadSettings(), loadChats(), loadEnv(), loadUsage()]);
     const hashId = location.hash.slice(1);
     if (hashId && state.chats.some((c) => c.id === hashId)) await openChat(hashId);
     els.input.focus();

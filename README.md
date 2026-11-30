@@ -95,6 +95,14 @@ Yang akan terjadi:
 - Setelah edit, AI mengecek sintaks otomatis (🧪 Cek kode) untuk `.py`, `.js`, `.json`, dan `.ps1`.
 - File lama selalu dicadangkan di `data/backups/`. Kalau hasilnya tidak sesuai, minta AI: *"kembalikan file app.py dari backup terakhir"*.
 
+**🪙 Pemakaian token:**
+- Di kanan atas selalu terlihat jumlah token yang **terpakai / kuota · sisa**.
+- Di bawah setiap jawaban ada rincian: 📊 total token, token masuk (dan cache), token keluar (dan berpikir).
+- Klik badge 🪙 atau menu **🪙 Pemakaian token** untuk melihat detail: pemakaian hari ini, chat ini, rata-rata per pesan, grafik 7 hari, dan saldo asli DeepSeek.
+- Isi **Kuota token kamu**, misalnya `100jt`. Muncul peringatan kuning saat sisa ≤ 20%, dan AI berhenti otomatis saat kuota habis (bisa dimatikan).
+- Setelah top up atau mulai periode baru, klik **Reset penghitung**.
+- Catatan: DeepSeek menagih dalam bentuk saldo uang. Kuota token ini batas yang kamu tentukan sendiri untuk berjaga-jaga. Token masuk dihitung ulang setiap langkah (riwayat chat ikut terkirim), jadi chat yang panjang makin boros. Mulai **Chat baru** untuk topik baru supaya lebih hemat.
+
 **Fitur lain:**
 - 📎 Lampirkan gambar, paste (Ctrl+V) screenshot, atau drag & drop gambar ke chat.
 - Riwayat chat tersimpan di sidebar kiri.

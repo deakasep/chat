@@ -25,6 +25,9 @@ const DEFAULT_SETTINGS = {
   maxSteps: 50,
   commandTimeoutSec: 900,
   keepImages: 3,
+  // Kuota token yang kamu tetapkan sendiri (0 = tanpa batas)
+  tokenBudget: 0,
+  stopWhenBudgetExceeded: true,
 };
 
 function readJson(file, fallback) {
@@ -62,6 +65,8 @@ function saveSettings(patch) {
   next.maxSteps = clampInt(next.maxSteps, 1, 500, DEFAULT_SETTINGS.maxSteps);
   next.commandTimeoutSec = clampInt(next.commandTimeoutSec, 10, 7200, DEFAULT_SETTINGS.commandTimeoutSec);
   next.keepImages = clampInt(next.keepImages, 0, 20, DEFAULT_SETTINGS.keepImages);
+  next.tokenBudget = clampInt(next.tokenBudget, 0, 1e13, 0);
+  next.stopWhenBudgetExceeded = !!next.stopWhenBudgetExceeded;
   if (!['ask', 'smart', 'auto'].includes(next.approvalMode)) next.approvalMode = 'smart';
   next.thinking = !!next.thinking;
   next.baseUrl = String(next.baseUrl || DEFAULT_SETTINGS.baseUrl).replace(/\/+$/, '');
@@ -172,7 +177,63 @@ function imageToDataUrl(name) {
   return `data:${mime};base64,` + fs.readFileSync(p).toString('base64');
 }
 
+// ---------- Pemakaian token ----------
+const USAGE_FILE = path.join(DATA_DIR, 'usage.json');
+
+function emptyUsage() {
+  return { total: 0, prompt: 0, completion: 0, cacheHit: 0, reasoning: 0, requests: 0, since: Date.now(), days: {} };
+}
+
+function getUsage() {
+  return { ...emptyUsage(), ...readJson(USAGE_FILE, {}) };
+}
+
+// Ubah format usage dari DeepSeek menjadi format sederhana
+function normalizeUsage(u) {
+  if (!u) return null;
+  const prompt = u.prompt_tokens || 0;
+  const completion = u.completion_tokens || 0;
+  return {
+    prompt,
+    completion,
+    total: u.total_tokens || prompt + completion,
+    cacheHit: u.prompt_cache_hit_tokens || u.prompt_tokens_details?.cached_tokens || 0,
+    reasoning: u.completion_tokens_details?.reasoning_tokens || 0,
+  };
+}
+
+function localDay(d = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function addUsage(u) {
+  const g = getUsage();
+  const day = localDay();
+  const dd = g.days[day] || { total: 0, prompt: 0, completion: 0, requests: 0 };
+  for (const k of ['total', 'prompt', 'completion', 'cacheHit', 'reasoning']) g[k] += u[k] || 0;
+  g.requests++;
+  dd.total += u.total; dd.prompt += u.prompt; dd.completion += u.completion; dd.requests++;
+  g.days[day] = dd;
+  // simpan 120 hari terakhir saja
+  const keys = Object.keys(g.days).sort();
+  while (keys.length > 120) delete g.days[keys.shift()];
+  writeJson(USAGE_FILE, g);
+  return g;
+}
+
+function resetUsage() {
+  const g = emptyUsage();
+  writeJson(USAGE_FILE, g);
+  return g;
+}
+
 module.exports = {
+  getUsage,
+  addUsage,
+  resetUsage,
+  normalizeUsage,
+  localDay,
   DATA_DIR,
   SHOTS_DIR,
   getSettings,

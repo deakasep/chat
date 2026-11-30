@@ -148,6 +148,13 @@ async function runAgent(ctx) {
 
   for (let step = 0; step < settings.maxSteps; step++) {
     if (signal.aborted) return;
+    const b = storage.getSettings();
+    if (b.tokenBudget > 0 && b.stopWhenBudgetExceeded) {
+      const used = storage.getUsage().total;
+      if (used >= b.tokenBudget) {
+        throw new Error(`🪙 Kuota token habis: terpakai ${used.toLocaleString('id-ID')} dari ${b.tokenBudget.toLocaleString('id-ID')} token. Tambah kuota atau reset penghitung di menu Pemakaian token.`);
+      }
+    }
     const body = {
       model: settings.model,
       messages: [system, ...buildApiMessages(chat.messages, settings)],
@@ -159,11 +166,18 @@ async function runAgent(ctx) {
     if (settings.thinking && settings.reasoningEffort) body.reasoning_effort = settings.reasoningEffort;
 
     emit({ type: 'assistant_start' });
-    const { msg, usage } = await streamCompletion(settings, body, signal, emit);
+    const { msg, usage: rawUsage } = await streamCompletion(settings, body, signal, emit);
     msg.ts = Date.now();
+    const usage = storage.normalizeUsage(rawUsage);
+    let totals = null;
+    if (usage) {
+      msg.usage = usage;
+      totals = storage.addUsage(usage);
+    }
     chat.messages.push(msg);
     storage.saveChat(chat);
     emit({ type: 'assistant_end', message: msg, usage });
+    if (totals) emit({ type: 'usage', usage: totals });
 
     if (!msg.tool_calls) return; // selesai
 
