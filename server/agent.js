@@ -189,6 +189,31 @@ async function streamCompletion(settings, body, signal, onEvent) {
   return { msg, usage };
 }
 
+// ---------- Error jaringan (fetch failed, koneksi putus, dll.) ----------
+function netCode(e) {
+  return e?.cause?.code || e?.code || e?.cause?.name || e?.name || 'error';
+}
+function isNetworkError(e) {
+  if (!e || e.name === 'AbortError') return false;
+  const msg = String(e.message || '');
+  return msg === 'fetch failed' || msg === 'terminated' || /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|UND_ERR|socket|network/i.test(msg + ' ' + netCode(e));
+}
+function explainNetworkError(e) {
+  if (!isNetworkError(e)) return e;
+  const code = netCode(e);
+  const why = {
+    ENOTFOUND: 'alamat server tidak ditemukan (cek internet / Base URL)',
+    EAI_AGAIN: 'DNS gagal (cek koneksi internet)',
+    ECONNREFUSED: 'server menolak koneksi',
+    ECONNRESET: 'koneksi diputus oleh server/jaringan',
+    ETIMEDOUT: 'server terlalu lama merespons',
+    UND_ERR_SOCKET: 'koneksi diputus di tengah jalan',
+    UND_ERR_HEADERS_TIMEOUT: 'server terlalu lama merespons',
+    UND_ERR_BODY_TIMEOUT: 'server berhenti mengirim jawaban',
+  }[code] || 'koneksi ke server terputus';
+  return new Error(`Gagal terhubung ke server AI: ${why} [${code}]. Hasil sebelumnya sudah tersimpan, ketik "lanjut" untuk meneruskan.`);
+}
+
 /**
  * Jalankan satu putaran agen sampai AI selesai menjawab.
  * ctx: { chat, emit(event), signal, requestApproval(callId) => Promise<{approved, note}>, env }
@@ -220,7 +245,22 @@ async function runAgent(ctx) {
     if (settings.thinking && settings.reasoningEffort) body.reasoning_effort = settings.reasoningEffort;
 
     emit({ type: 'assistant_start' });
-    const { msg, usage: rawUsage } = await streamCompletion(settings, body, signal, emit);
+    let result;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        result = await streamCompletion(settings, body, signal, emit);
+        break;
+      } catch (e) {
+        if (signal.aborted || !isNetworkError(e) || attempt >= 3) throw explainNetworkError(e);
+        const wait = 2000 * (attempt + 1);
+        emit({ type: 'retry_reset' });
+        emit({ type: 'notice', text: `Koneksi ke server terputus (${netCode(e)}). Coba ulang ${attempt + 1}/3 dalam ${wait / 1000} detik…` });
+        await new Promise((r) => setTimeout(r, wait));
+        if (signal.aborted) return;
+        emit({ type: 'assistant_start' });
+      }
+    }
+    const { msg, usage: rawUsage } = result;
     msg.ts = Date.now();
     const usage = storage.normalizeUsage(rawUsage);
     let totals = null;

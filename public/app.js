@@ -502,6 +502,13 @@
         finishSegment();
         showError(ev.message);
         break;
+      case 'retry_reset':
+        // buang jawaban setengah jadi sebelum dicoba ulang
+        if (state.seg) {
+          state.seg.thinkEl.remove(); state.seg.contentEl.remove(); state.seg.typing.remove();
+          state.seg = null;
+        }
+        break;
       case 'notice':
         if (state.seg) state.seg.typing.title = ev.text;
         showError('⏳ ' + ev.text, true);
