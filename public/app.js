@@ -200,6 +200,8 @@
     keyboard: ['⌨️', 'Keyboard', (a) => (a.action === 'keys' ? a.keys : `ketik: ${a.text}`)],
     wait: ['⏳', 'Tunggu', (a) => `${a.seconds} detik`],
     check_code: ['🧪', 'Cek kode', (a) => a.path],
+    search_in_files: ['🔎', 'Cari isi file', (a) => `"${a.query}" di ${a.root}${a.file_pattern ? ' (' + a.file_pattern + ')' : ''}`],
+    use_pc_tools: ['🔌', 'Aktifkan alat PC', (a) => a.reason || ''],
   };
 
   function argsDetail(name, a) {
@@ -436,6 +438,7 @@
   function handleEvent(ev) {
     switch (ev.type) {
       case 'user':
+        state.noticeEl = null;
         state.chat.messages.push(ev.message);
         addUser(ev.message);
         if (ev.title) { state.chat.title = ev.title; els.title.textContent = ev.title; }
@@ -509,10 +512,16 @@
           state.seg = null;
         }
         break;
-      case 'notice':
-        if (state.seg) state.seg.typing.title = ev.text;
-        showError('⏳ ' + ev.text, true);
+      case 'notice': {
+        if (!state.noticeEl || !state.noticeEl.isConnected) {
+          state.noticeEl = h('div', 'notice-box');
+          const host = state.turn?.isConnected ? state.turn : els.messages;
+          host.append(state.noticeEl);
+        }
+        state.noticeEl.textContent = '⏳ ' + ev.text;
+        scrollBottom();
         break;
+      }
       case 'usage':
         if (state.usageInfo) state.usageInfo.usage = ev.usage;
         updateUsageBadge();
@@ -705,9 +714,29 @@
   }
 
   // ---------------- Pengaturan ----------------
+  const TOOL_MODES = {
+    auto: ['✨ Auto', 'Auto (hemat): alat PC hanya dikirim kalau pesanmu butuh akses PC. Klik untuk ganti mode.'],
+    chat: ['💬 Chat', 'Chat saja: AI tidak bisa menyentuh PC, paling hemat token. Klik untuk ganti mode.'],
+    pc: ['🖥️ PC', 'PC: alat PC selalu aktif (lebih boros ~3.000 token/pesan). Klik untuk ganti mode.'],
+  };
+  function renderToolsMode() {
+    const m = state.settings?.toolsMode || 'auto';
+    const b = $('#toolsModeBtn');
+    b.textContent = TOOL_MODES[m][0];
+    b.title = TOOL_MODES[m][1];
+    b.className = 'tools-mode ' + m;
+  }
+  async function cycleToolsMode() {
+    const order = ['auto', 'chat', 'pc'];
+    const next = order[(order.indexOf(state.settings?.toolsMode || 'auto') + 1) % order.length];
+    state.settings = await api('/api/settings', { method: 'POST', body: { toolsMode: next } });
+    renderToolsMode();
+  }
+
   async function loadSettings() {
     state.settings = await api('/api/settings');
     const s = state.settings;
+    renderToolsMode();
     const modes = { ask: '✋ Tanya semua', smart: '🛡️ Mode pintar', auto: '⚠️ Full otomatis' };
     els.modeBadge.textContent = modes[s.approvalMode] + ' · ' + s.model;
     els.modeBadge.classList.toggle('auto', s.approvalMode === 'auto');
@@ -724,6 +753,9 @@
     $('#sMaxSteps').value = s.maxSteps;
     $('#sTimeout').value = s.commandTimeoutSec;
     $('#sKeepImages').value = s.keepImages;
+    $('#sSaver').checked = s.contextSaver !== false;
+    $('#sSummary').value = s.summaryThreshold ?? 16000;
+    $('#sRetry').value = String(s.autoRetry ?? 2);
     for (const r of document.querySelectorAll('input[name=approval]')) r.checked = r.value === s.approvalMode;
     $('#settingsMsg').textContent = '';
     els.modal.classList.remove('hidden');
@@ -756,6 +788,9 @@
       maxSteps: $('#sMaxSteps').value,
       commandTimeoutSec: $('#sTimeout').value,
       keepImages: $('#sKeepImages').value,
+      contextSaver: $('#sSaver').checked,
+      summaryThreshold: $('#sSummary').value,
+      autoRetry: $('#sRetry').value,
     };
     try {
       state.settings = await api('/api/settings', { method: 'POST', body });
@@ -826,6 +861,7 @@
   els.menuBtn.onclick = () => els.sidebar.classList.toggle('open');
   $('#saveSettingsBtn').onclick = saveSettings;
   $('#usageBtn').onclick = openUsage;
+  $('#toolsModeBtn').onclick = cycleToolsMode;
   $('#usageBtn2').onclick = openUsage;
   $('#uSave').onclick = saveBudget;
   $('#uReset').onclick = resetUsage;

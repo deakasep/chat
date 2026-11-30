@@ -47,6 +47,7 @@
       <footer class="composer-wrap">
         <div id="attachments" class="attachments"></div>
         <div class="composer">
+          <button id="toolsModeBtn" class="tools-mode" title="Mode alat PC"></button>
           <button id="attachBtn" class="btn-icon" title="Lampirkan gambar">📎</button>
           <input id="fileInput" type="file" accept="image/*" multiple hidden />
           <textarea id="input" rows="1" placeholder="Ketik pesan… (Enter kirim, Shift+Enter baris baru)"></textarea>
@@ -103,6 +104,25 @@
           <label class="radio"><input type="radio" name="approval" value="ask" /> <b>Tanya semua</b>: setiap aksi harus kamu setujui</label>
           <label class="radio"><input type="radio" name="approval" value="smart" /> <b>Pintar (disarankan)</b>: lihat-lihat otomatis, aksi yang mengubah PC minta izin</label>
           <label class="radio danger"><input type="radio" name="approval" value="auto" /> <b>Full otomatis</b>: AI langsung eksekusi tanpa tanya ⚠️ berisiko</label>
+        </div>
+        <div class="field">
+          <span>💡 Hemat token</span>
+          <label class="check"><input id="sSaver" type="checkbox" /> <span>Pangkas otomatis riwayat & hasil tools yang sudah lama (sangat disarankan)</span></label>
+        </div>
+        <div class="row">
+          <label class="field grow">
+            <span>Ringkas otomatis bila riwayat lama lebih dari (token, 0 = mati)</span>
+            <input id="sSummary" type="number" min="0" step="1000" />
+          </label>
+          <label class="field grow">
+            <span>Coba ulang otomatis saat server gangguan</span>
+            <select id="sRetry">
+              <option value="0">Tidak (paling hemat)</option>
+              <option value="1">1 kali</option>
+              <option value="2">2 kali (disarankan)</option>
+              <option value="3">3 kali</option>
+            </select>
+          </label>
         </div>
         <div class="row">
           <label class="field grow">

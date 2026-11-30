@@ -41,9 +41,21 @@ const TOOL_DEFS = [
     {
       path: { type: 'string' },
       start_line: { type: 'integer', description: 'Mulai dari baris ke berapa (1 = awal). Opsional.' },
-      max_lines: { type: 'integer', description: 'Jumlah baris maksimal. Default 400.' },
+      max_lines: { type: 'integer', description: 'Jumlah baris maksimal. Default 250. Baca per bagian untuk file besar.' },
     },
     ['path']
+  ),
+  fn(
+    'search_in_files',
+    'Cari TEKS di dalam isi file (seperti fitur Search di VS Code / grep), rekursif. Hasilnya: path, nomor baris, dan cuplikan baris. Sangat hemat token: pakai ini untuk menemukan bagian kode/teks yang relevan sebelum read_file. Folder node_modules, .git, venv, __pycache__, dist, build dilewati.',
+    {
+      root: { type: 'string', description: 'Folder (atau satu file) tempat mencari.' },
+      query: { type: 'string', description: 'Teks yang dicari (tidak peka huruf besar/kecil), atau regex jika regex=true.' },
+      regex: { type: 'boolean', description: 'Anggap query sebagai regular expression.' },
+      file_pattern: { type: 'string', description: 'Filter nama file, mis. *.py atau *.js. Default semua file teks.' },
+      max_results: { type: 'integer', description: 'Default 40, maks 200.' },
+    },
+    ['root', 'query']
   ),
   fn(
     'search_files',
@@ -153,7 +165,7 @@ const TOOL_DEFS = [
 ];
 
 // ---------- Aturan izin ----------
-const READ_ONLY_TOOLS = new Set(['system_info', 'list_dir', 'read_file', 'search_files', 'screenshot', 'wait', 'check_code']);
+const READ_ONLY_TOOLS = new Set(['system_info', 'list_dir', 'read_file', 'search_files', 'search_in_files', 'use_pc_tools', 'screenshot', 'wait', 'check_code']);
 
 const DANGER_RE =
   /(\b(remove|set|new|stop|start|restart|install|uninstall|update|enable|disable|clear|move|copy|rename|add|invoke|register|unregister|suspend|resume|mount|dismount|initialize|repair|reset|import|export|expand|compress|out-file|tee-object|format-volume|format-disk)-|\biex\b|\bdel\b|\berase\b|\brd\b|\brm\b|\brmdir\b|\bmkdir\b|\bmd\b|shutdown|logoff|bcdedit|diskpart|bootrec|takeown|icacls|cacls|cipher|\breg\s+(add|delete|import|load|restore|copy)|\bnet\s+(user|stop|start|localgroup|share)|\bsc(\.exe)?\s+(stop|start|delete|config|create)|\bwinget\s+(install|uninstall|upgrade\s+\S|import|source)|\bchoco\b|\bscoop\b|\bmsiexec\b|\bsfc\b|\bdism\b|\bchkdsk\s+\S|ipconfig\s+\/(release|renew)|netsh\s+\S+\s+(set|add|delete|reset)|\bpowercfg\s+\/(change|setactive|delete|h)|>|\.(stop|start|kill|delete|remove|terminate|uninstall|setvalue|setinfo|create|invoke|put|write\w*|move\w*|copy\w*|change\w*|append\w*|replace)\s*\(|::|&\s*["'$({]|`)/i;
@@ -312,11 +324,56 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
       let s = content[0] === 0xff && content[1] === 0xfe ? content.toString('utf16le') : content.toString('utf8');
       const lines = s.split(/\r?\n/);
       const start = Math.max(1, Number(args.start_line) || 1);
-      const max = Math.min(Number(args.max_lines) || 400, 3000);
+      const max = Math.min(Number(args.max_lines) || 250, 3000);
       const slice = lines.slice(start - 1, start - 1 + max);
       const body = slice.map((l, i) => `${start + i}: ${l}`).join('\n');
       const info = `${file} — ${lines.length} baris, ${fmtSize(st.size)}. Menampilkan baris ${start}-${start + slice.length - 1}.`;
       return { text: info + '\n' + body.slice(0, 60000) };
+    }
+
+    case 'search_in_files': {
+      const root = expandPath(args.root);
+      const max = Math.min(Number(args.max_results) || 40, 200);
+      let re;
+      try {
+        re = args.regex ? new RegExp(String(args.query), 'i') : new RegExp(String(args.query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      } catch (e) { throw new Error('Regex tidak valid: ' + e.message); }
+      const nameRe = args.file_pattern ? wildcardToRegex(String(args.file_pattern)) : null;
+      const SKIP_DIRS = new Set(['node_modules', '.git', 'venv', '.venv', 'env', '__pycache__', 'dist', 'build', '.next', '.cache', 'site-packages', '.idea', '.vscode', 'target', 'bin', 'obj']);
+      const BIN_EXT = /\.(png|jpe?g|gif|webp|ico|bmp|pdf|zip|rar|7z|gz|tar|exe|dll|so|bin|iso|mp[34]|wav|avi|mkv|mov|woff2?|ttf|otf|class|jar|pyc|db|sqlite|lock)$/i;
+      const results = [];
+      let filesScanned = 0;
+      const scanFile = async (file) => {
+        if (BIN_EXT.test(file)) return;
+        if (nameRe && !nameRe.test(path.basename(file))) return;
+        let st; try { st = await fsp.stat(file); } catch { return; }
+        if (st.size > 2 * 1024 * 1024) return;
+        let text; try { text = await fsp.readFile(file, 'utf8'); } catch { return; }
+        if (text.includes('\u0000')) return; // file biner
+        filesScanned++;
+        const lines = text.split(/\r?\n/);
+        for (let n = 0; n < lines.length && results.length < max; n++) {
+          if (re.test(lines[n])) results.push(`${file}:${n + 1}: ${lines[n].trim().slice(0, 200)}`);
+        }
+      };
+      const rootStat = await fsp.stat(root);
+      if (rootStat.isFile()) await scanFile(root);
+      else {
+        const queue = [root];
+        while (queue.length && results.length < max && filesScanned < 20000) {
+          if (signal?.aborted) break;
+          const dir = queue.shift();
+          let entries; try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+          for (const e of entries) {
+            if (results.length >= max) break;
+            const full = path.join(dir, e.name);
+            if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name) && !e.isSymbolicLink()) queue.push(full); }
+            else if (e.isFile()) await scanFile(full);
+          }
+        }
+      }
+      const head = `${results.length} hasil untuk "${args.query}" (${filesScanned} file diperiksa)${results.length >= max ? ', dibatasi ' + max : ''}:`;
+      return { text: results.length ? head + '\n' + results.join('\n') : `Tidak ditemukan "${args.query}" (${filesScanned} file diperiksa).` };
     }
 
     case 'search_files': {
@@ -489,4 +546,9 @@ function sleep(ms, signal) {
   });
 }
 
-module.exports = { TOOL_DEFS, executeTool, needsApproval, isReadOnlyCommand, expandPath };
+// Tool mini untuk mode hemat: AI memanggil ini kalau butuh akses PC, lalu semua tools diaktifkan
+const USE_PC_TOOL = fn('use_pc_tools', 'Aktifkan alat-alat PC (PowerShell, file, layar, mouse, keyboard). Panggil HANYA kalau permintaan pengguna butuh akses ke PC-nya.', {
+  reason: { type: 'string', description: 'Kenapa perlu akses PC.' },
+});
+
+module.exports = { TOOL_DEFS, USE_PC_TOOL, executeTool, needsApproval, isReadOnlyCommand, expandPath };

@@ -103,6 +103,17 @@ Yang akan terjadi:
 - Setelah top up atau mulai periode baru, klik **Reset penghitung**.
 - Catatan: DeepSeek menagih dalam bentuk saldo uang. Kuota token ini batas yang kamu tentukan sendiri untuk berjaga-jaga. Token masuk dihitung ulang setiap langkah (riwayat chat ikut terkirim), jadi chat yang panjang makin boros. Mulai **Chat baru** untuk topik baru supaya lebih hemat.
 
+**💡 Hemat token (otomatis):**
+- **Tombol ✨ Auto / 💬 Chat / 🖥️ PC** di sebelah kolom ketik:
+  - ✨ **Auto** (disarankan): untuk ngobrol biasa, alat PC tidak ikut dikirim (hemat ~2.500 token per pesan). Kalau pesanmu butuh PC, alatnya otomatis aktif.
+  - 💬 **Chat**: AI tidak bisa menyentuh PC, paling hemat.
+  - 🖥️ **PC**: alat PC selalu aktif.
+- **Riwayat dipangkas**: isi file dan output perintah yang sudah lama tidak dikirim ulang utuh, hanya ringkasannya.
+- **Ringkasan otomatis**: chat yang sangat panjang dirangkum sekali, jadi pesan berikutnya tetap hemat.
+- **Cari isi file (🔎)**: AI mencari kata kunci di dalam file proyek dulu, lalu hanya membaca bagian yang relevan.
+- **Server putus = token aman**: sebelum mengirim ulang, aplikasi mengecek server dulu (gratis, tanpa token). Kalau server mati lebih dari 1 menit, proses dihentikan. Jawaban yang sudah setengah masuk disimpan, tidak diulang dari awal. Ketik **lanjut** untuk meneruskan.
+- Semua bisa diatur di ⚙️ Pengaturan → 💡 Hemat token.
+
 **Fitur lain:**
 - 📎 Lampirkan gambar, paste (Ctrl+V) screenshot, atau drag & drop gambar ke chat.
 - Riwayat chat tersimpan di sidebar kiri.

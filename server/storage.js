@@ -28,6 +28,11 @@ const DEFAULT_SETTINGS = {
   // Kuota token yang kamu tetapkan sendiri (0 = tanpa batas)
   tokenBudget: 0,
   stopWhenBudgetExceeded: true,
+  // ---- Hemat token ----
+  toolsMode: 'auto', // auto = tools PC hanya dikirim bila perlu, chat = tanpa tools, pc = selalu kirim tools
+  contextSaver: true, // pangkas riwayat & hasil tools lama
+  summaryThreshold: 16000, // ringkas otomatis bila riwayat lama > N token (0 = mati)
+  autoRetry: 2, // coba ulang otomatis saat server/koneksi gangguan
 };
 
 function readJson(file, fallback) {
@@ -67,6 +72,10 @@ function saveSettings(patch) {
   next.keepImages = clampInt(next.keepImages, 0, 20, DEFAULT_SETTINGS.keepImages);
   next.tokenBudget = clampInt(next.tokenBudget, 0, 1e13, 0);
   next.stopWhenBudgetExceeded = !!next.stopWhenBudgetExceeded;
+  if (!['auto', 'chat', 'pc'].includes(next.toolsMode)) next.toolsMode = 'auto';
+  next.contextSaver = !!next.contextSaver;
+  next.summaryThreshold = clampInt(next.summaryThreshold, 0, 1e6, 16000);
+  next.autoRetry = clampInt(next.autoRetry, 0, 5, 2);
   if (!['ask', 'smart', 'auto'].includes(next.approvalMode)) next.approvalMode = 'smart';
   next.thinking = !!next.thinking;
   next.baseUrl = String(next.baseUrl || DEFAULT_SETTINGS.baseUrl).trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');

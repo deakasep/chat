@@ -1,80 +1,24 @@
 // "Otak" penghubung: kirim chat ke DeepSeek, jalankan tool yang diminta, ulangi sampai selesai.
+// Dilengkapi fitur HEMAT TOKEN dan pengaman saat server/koneksi gangguan.
 const storage = require('./storage');
-const { TOOL_DEFS, executeTool, needsApproval } = require('./tools');
+const { TOOL_DEFS, USE_PC_TOOL, executeTool, needsApproval } = require('./tools');
 const { buildSystemPrompt } = require('./prompt');
+const { buildApiMessages, estimateTokens, transcriptForSummary } = require('./context');
 
-// Ubah format chat yang disimpan menjadi format pesan API DeepSeek
-function buildApiMessages(messages, { keepImages = 3, thinking = true } = {}) {
-  // Hitung gambar dari belakang: hanya N gambar terbaru yang dikirim (hemat token)
-  let budget = keepImages;
-  const allow = new Set();
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    const imgs = m.role === 'user' ? m.images || [] : m.image ? [m.image] : [];
-    for (const img of imgs) {
-      if (budget > 0) { allow.add(img); budget--; }
-    }
-  }
+const sleep = (ms, signal) =>
+  new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+  });
 
-  const toolContent = (m) => {
-    let content = m.content || '';
-    if (m.image && allow.has(m.image)) {
-      try {
-        return [
-          { type: 'text', text: content },
-          { type: 'image_url', image_url: { url: storage.imageToDataUrl(m.image) } },
-        ];
-      } catch {}
-    }
-    if (m.image) content += '\n[screenshot lama tidak dikirim ulang]';
-    return content;
-  };
+// ======================================================================
+// Koneksi ke API
+// ======================================================================
 
-  const out = [];
-  let i = 0;
-  while (i < messages.length) {
-    const m = messages[i];
-    if (m.role === 'user') {
-      const imgs = (m.images || []).filter((x) => allow.has(x));
-      if (imgs.length) {
-        const parts = [{ type: 'text', text: m.content || '(lihat gambar)' }];
-        for (const img of imgs) {
-          try { parts.push({ type: 'image_url', image_url: { url: storage.imageToDataUrl(img) } }); } catch {}
-        }
-        out.push({ role: 'user', content: parts });
-      } else {
-        const note = m.images?.length ? '\n[gambar lama tidak dikirim ulang]' : '';
-        out.push({ role: 'user', content: (m.content || '') + note });
-      }
-      i++;
-    } else if (m.role === 'assistant') {
-      const msg = { role: 'assistant', content: m.content || '' };
-      if (thinking && m.reasoning_content) msg.reasoning_content = m.reasoning_content;
-      if (m.tool_calls?.length) msg.tool_calls = m.tool_calls;
-      out.push(msg);
-      i++;
-      if (m.tool_calls?.length) {
-        // Kumpulkan hasil tool sesudahnya; tool_call yang belum dijawab (proses dihentikan) diberi jawaban "dibatalkan"
-        const answered = new Set();
-        while (i < messages.length && messages[i].role === 'tool') {
-          const t = messages[i++];
-          answered.add(t.tool_call_id);
-          out.push({ role: 'tool', tool_call_id: t.tool_call_id, content: toolContent(t) });
-        }
-        for (const c of m.tool_calls) {
-          if (!answered.has(c.id)) out.push({ role: 'tool', tool_call_id: c.id, content: 'Dibatalkan (proses dihentikan).' });
-        }
-      }
-    } else {
-      i++; // pesan tool yatim: lewati
-    }
-  }
-  return out;
-}
-
-// Baca stream SSE dari DeepSeek
 // Base URL yang ternyata tidak menerima parameter khusus DeepSeek (thinking, reasoning_effort, dll.)
 const compatUrls = new Set();
+const isOfficialUrl = (url) => /(^|\.)deepseek\.com$/i.test(new URL(url).hostname);
+const isGatewayErr = (st) => [500, 502, 503, 504, 520, 521, 522, 523, 524].includes(st);
 
 function stripDeepSeekExtras(body) {
   const b = { ...body };
@@ -89,7 +33,7 @@ function stripDeepSeekExtras(body) {
   return b;
 }
 
-async function postChat(settings, body, signal) {
+function postChat(settings, body, signal) {
   return fetch(settings.baseUrl + '/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + settings.apiKey },
@@ -98,89 +42,128 @@ async function postChat(settings, body, signal) {
   });
 }
 
-// Baca stream SSE dari DeepSeek (atau API lain yang formatnya sama)
-async function streamCompletion(settings, body, signal, onEvent) {
-  const isOfficial = /(^|\.)deepseek\.com$/i.test(new URL(settings.baseUrl).hostname);
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const isGatewayErr = (st) => [500, 502, 503, 504, 520, 521, 522, 523, 524].includes(st);
-  let res;
-  if (compatUrls.has(settings.baseUrl)) {
-    res = await postChat(settings, stripDeepSeekExtras(body), signal);
-  } else {
-    res = await postChat(settings, body, signal);
-    // Server pihak ketiga sering menolak parameter khusus DeepSeek (kadang malah error 5xx):
-    // coba lagi tanpa parameter itu
-    if (!isOfficial && ([400, 422].includes(res.status) || isGatewayErr(res.status))) {
-      await res.text().catch(() => '');
-      onEvent({ type: 'notice', text: `Server membalas ${res.status}, mencoba lagi dalam mode kompatibel…` });
-      const retry = await postChat(settings, stripDeepSeekExtras(body), signal);
-      if (retry.ok) compatUrls.add(settings.baseUrl);
-      res = retry;
-    }
+// Cek server hidup TANPA memakai token (GET /models)
+async function pingServer(settings) {
+  try {
+    const r = await fetch(settings.baseUrl + '/models', {
+      headers: { Authorization: 'Bearer ' + settings.apiKey },
+      signal: AbortSignal.timeout(8000),
+    });
+    await r.text().catch(() => '');
+    return r.status < 500;
+  } catch {
+    return false;
   }
-  // Server sedang gangguan sementara: coba ulang maksimal 2x dengan jeda
-  for (let attempt = 1; attempt <= 2 && isGatewayErr(res.status) && !signal.aborted; attempt++) {
+}
+
+// Tunggu sampai server pulih (maks ~60 detik). Hanya ping, tidak memakai token.
+async function waitForServer(settings, signal, onEvent, why) {
+  for (let i = 0; i < 12 && !signal.aborted; i++) {
+    if (await pingServer(settings)) return true;
+    onEvent({ type: 'notice', text: `${why} Menunggu server pulih (cek tanpa memakai token)… ${(i + 1) * 5} detik` });
+    await sleep(5000, signal);
+  }
+  return false;
+}
+
+class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readError(res, settings, body) {
+  let text = await res.text().catch(() => '');
+  try { text = JSON.parse(text).error?.message || text; } catch {}
+  if (/^\s*</.test(text)) {
+    const t = /<title>([^<]*)<\/title>/i.exec(text);
+    text = (t ? t[1].trim() : 'halaman error HTML') + ' (balasan HTML dari server, bukan dari AI)';
+  }
+  const host = new URL(settings.baseUrl).hostname;
+  const hint =
+    res.status === 401 ? ' (API key salah)' :
+    res.status === 402 ? ' (saldo/kuota API habis)' :
+    res.status === 404 ? ` (cek nama model "${body.model}" di Pengaturan → klik Muat daftar; atau cek Base URL, mungkin perlu /v1 di akhir)` :
+    res.status === 429 ? ' (terlalu banyak request, tunggu sebentar)' :
+    isGatewayErr(res.status) ? ` (server ${host} sedang gangguan. Dihentikan supaya token tidak terbuang; coba lagi nanti dengan ketik "lanjut")` : '';
+  return new ApiError(`API error ${res.status}${hint}: ${String(text).slice(0, 600)}`, res.status);
+}
+
+// Kirim permintaan + tangani server yang menolak parameter DeepSeek / sedang gangguan
+async function openCompletion(settings, body, signal, onEvent) {
+  const official = isOfficialUrl(settings.baseUrl);
+  const compat = () => compatUrls.has(settings.baseUrl);
+  let res = await postChat(settings, compat() ? stripDeepSeekExtras(body) : body, signal);
+
+  // Server pihak ketiga sering menolak parameter khusus DeepSeek → coba sekali tanpa parameter itu
+  if (!official && !compat() && ([400, 422].includes(res.status) || isGatewayErr(res.status))) {
     await res.text().catch(() => '');
-    onEvent({ type: 'notice', text: `Server sedang bermasalah (${res.status}), coba ulang ${attempt}/2…` });
-    await sleep(3000 * attempt);
-    const b2 = compatUrls.has(settings.baseUrl) || !isOfficial ? stripDeepSeekExtras(body) : body;
-    res = await postChat(settings, b2, signal);
-  }
-  if (!res.ok) {
-    let text = await res.text().catch(() => '');
-    try { text = JSON.parse(text).error?.message || text; } catch {}
-    // Halaman error HTML (mis. Cloudflare): ambil judulnya saja
-    if (/^\s*</.test(text)) {
-      const t = /<title>([^<]*)<\/title>/i.exec(text);
-      text = (t ? t[1].trim() : 'halaman error HTML') + ' (balasan HTML dari server, bukan dari AI)';
+    if (isGatewayErr(res.status) && !(await waitForServer(settings, signal, onEvent, `Server error ${res.status}.`))) {
+      throw new ApiError(`Server tidak pulih dalam 1 menit (error ${res.status}). Dihentikan supaya token tidak terbuang. Ketik "lanjut" nanti.`, res.status);
     }
-    const host = new URL(settings.baseUrl).hostname;
-    const hint =
-      res.status === 401 ? ' (API key salah)' :
-      res.status === 402 ? ' (saldo/kuota API habis)' :
-      res.status === 404 ? ` (cek nama model "${body.model}" di Pengaturan → klik Muat daftar; atau cek Base URL, mungkin perlu /v1 di akhir)` :
-      res.status === 429 ? ' (terlalu banyak request, tunggu sebentar)' :
-      isGatewayErr(res.status) ? ` (server ${host} sedang gangguan atau gagal memproses permintaan. Coba lagi beberapa menit lagi, matikan Mode berpikir, atau hubungi penyedia API)` : '';
-    throw new Error(`API error ${res.status}${hint}: ${String(text).slice(0, 600)}`);
+    onEvent({ type: 'notice', text: `Server membalas ${res.status}, mencoba lagi dalam mode kompatibel…` });
+    res = await postChat(settings, stripDeepSeekExtras(body), signal);
+    if (res.ok) compatUrls.add(settings.baseUrl);
   }
 
+  // Server gangguan: TUNGGU sampai pulih (ping gratis) baru kirim ulang
+  for (let attempt = 1; attempt <= settings.autoRetry && isGatewayErr(res.status) && !signal.aborted; attempt++) {
+    await res.text().catch(() => '');
+    const ok = await waitForServer(settings, signal, onEvent, `Server error ${res.status}.`);
+    if (!ok || signal.aborted) throw new ApiError(`Server tidak pulih dalam 1 menit (error ${res.status}). Dihentikan supaya token tidak terbuang. Ketik "lanjut" nanti.`, res.status);
+    onEvent({ type: 'notice', text: `Server sudah merespons, kirim ulang (${attempt}/${settings.autoRetry})…` });
+    res = await postChat(settings, compat() || !official ? stripDeepSeekExtras(body) : body, signal);
+  }
+  if (!res.ok) throw await readError(res, settings, body);
+  return res;
+}
+
+// Baca stream SSE. Kalau koneksi putus di tengah jalan, error membawa jawaban parsial (e.partial).
+async function streamCompletion(settings, body, signal, onEvent) {
+  const res = await openCompletion(settings, body, signal, onEvent);
   const msg = { role: 'assistant', content: '', reasoning_content: '', tool_calls: [] };
   let usage = null;
   const decoder = new TextDecoder();
   let buf = '';
-  for await (const chunk of res.body) {
-    buf += decoder.decode(chunk, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (data === '[DONE]') continue;
-      let j;
-      try { j = JSON.parse(data); } catch { continue; }
-      if (j.usage) usage = j.usage;
-      const d = j.choices?.[0]?.delta;
-      if (!d) continue;
-      if (d.reasoning_content) {
-        msg.reasoning_content += d.reasoning_content;
-        onEvent({ type: 'reasoning', text: d.reasoning_content });
-      }
-      if (d.content) {
-        msg.content += d.content;
-        onEvent({ type: 'content', text: d.content });
-      }
-      if (d.tool_calls) {
-        for (const tc of d.tool_calls) {
-          const i = tc.index ?? msg.tool_calls.length;
-          if (!msg.tool_calls[i]) msg.tool_calls[i] = { id: '', type: 'function', function: { name: '', arguments: '' } };
-          const t = msg.tool_calls[i];
-          if (tc.id) t.id = tc.id;
-          if (tc.function?.name) t.function.name += tc.function.name;
-          if (tc.function?.arguments) t.function.arguments += tc.function.arguments;
+  try {
+    for await (const chunk of res.body) {
+      buf += decoder.decode(chunk, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') continue;
+        let j;
+        try { j = JSON.parse(data); } catch { continue; }
+        if (j.usage) usage = j.usage;
+        const d = j.choices?.[0]?.delta;
+        if (!d) continue;
+        if (d.reasoning_content) {
+          msg.reasoning_content += d.reasoning_content;
+          onEvent({ type: 'reasoning', text: d.reasoning_content });
+        }
+        if (d.content) {
+          msg.content += d.content;
+          onEvent({ type: 'content', text: d.content });
+        }
+        if (d.tool_calls) {
+          for (const tc of d.tool_calls) {
+            const i = tc.index ?? msg.tool_calls.length;
+            if (!msg.tool_calls[i]) msg.tool_calls[i] = { id: '', type: 'function', function: { name: '', arguments: '' } };
+            const t = msg.tool_calls[i];
+            if (tc.id) t.id = tc.id;
+            if (tc.function?.name) t.function.name += tc.function.name;
+            if (tc.function?.arguments) t.function.arguments += tc.function.arguments;
+          }
         }
       }
     }
+  } catch (e) {
+    e.partial = msg;
+    throw e;
   }
   msg.tool_calls = msg.tool_calls.filter(Boolean);
   msg.tool_calls.forEach((t, i) => { if (!t.id) t.id = 'call_' + Date.now() + '_' + i; });
@@ -194,7 +177,7 @@ function netCode(e) {
   return e?.cause?.code || e?.code || e?.cause?.name || e?.name || 'error';
 }
 function isNetworkError(e) {
-  if (!e || e.name === 'AbortError') return false;
+  if (!e || e.name === 'AbortError' || e instanceof ApiError) return false;
   const msg = String(e.message || '');
   return msg === 'fetch failed' || msg === 'terminated' || /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|UND_ERR|socket|network/i.test(msg + ' ' + netCode(e));
 }
@@ -214,6 +197,91 @@ function explainNetworkError(e) {
   return new Error(`Gagal terhubung ke server AI: ${why} [${code}]. Hasil sebelumnya sudah tersimpan, ketik "lanjut" untuk meneruskan.`);
 }
 
+// ======================================================================
+// Hemat token: pilih mode tools
+// ======================================================================
+const PC_HINT = /\b(pc|komputer|laptop|windows|file|fail|folder|direktori|drive|disk|ssd|hdd|ram|cpu|gpu|memori|driver|instal|install|uninstall|update|upgrade|winget|powershell|cmd|terminal|jalankan|run|eksekusi|buka|tutup|hapus|delete|bersihkan|bersihin|temp|cache|scan|cek|periksa|diagnosa|perbaiki|benerin|lemot|lambat|hang|crash|internet|wifi|jaringan|koneksi|ping|screenshot|layar|klik|mouse|keyboard|ketik|proyek|project|repo|baca|edit|ubah|tulis|simpan|cari|download|unduh|aplikasi|program|software|proses|service|registry|startup|baterai|printer|bluetooth|usb|desktop|downloads|documents|dokumen)\b/i;
+const PATH_HINT = /([a-z]:\\|~[\\/]|%\w+%|\.(py|js|ts|jsx|tsx|json|md|txt|toml|ya?ml|env|bat|ps1|html|css|log|ini|cfg|csv|xlsx?|docx?)\b)/i;
+
+function currentTurn(messages) {
+  let k = messages.length - 1;
+  while (k >= 0 && messages[k].role !== 'user') k--;
+  return { userIdx: k, user: messages[k], after: messages.slice(k + 1) };
+}
+
+function previousTurnUsedTools(messages, userIdx) {
+  for (let i = userIdx - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') return false;
+    if (messages[i].role === 'tool' && messages[i].name !== 'use_pc_tools') return true;
+  }
+  return false;
+}
+
+// 'full' = semua tools, 'light' = hanya use_pc_tools, 'chat' = tanpa tools
+function pickToolMode(chat, settings) {
+  if (settings.toolsMode === 'pc') return 'full';
+  if (settings.toolsMode === 'chat') return 'chat';
+  const { userIdx, user, after } = currentTurn(chat.messages);
+  if (after.some((m) => m.role === 'tool')) return 'full'; // giliran ini sudah memakai tools
+  const text = String(user?.content || '');
+  if (PC_HINT.test(text) || PATH_HINT.test(text)) return 'full';
+  // pesan pendek lanjutan ("lanjut", "ok gas", "iya") setelah giliran yang memakai tools
+  const FOLLOW_UP = /^\s*(lanjut\w*|terus\w*|teruskan|ok(e|ay)?|gas+|iya+|ya+|y|yes|sip|siap|boleh|coba( lagi)?|ulang\w*|jalankan|kerjakan|eksekusi|next|go|lagi|sekalian|setuju|mantap)\b/i;
+  if (text.length <= 60 && FOLLOW_UP.test(text) && previousTurnUsedTools(chat.messages, userIdx)) return 'full';
+  return 'light';
+}
+
+// ======================================================================
+// Hemat token: ringkasan otomatis chat panjang
+// ======================================================================
+async function maybeSummarize(chat, settings, signal, emit) {
+  if (!settings.contextSaver || !settings.summaryThreshold) return;
+  const msgs = chat.messages;
+  const userIdx = msgs.map((m, i) => (m.role === 'user' ? i : -1)).filter((i) => i >= 0);
+  if (userIdx.length < 3) return;
+  const keepFrom = userIdx[userIdx.length - 2]; // giliran sebelumnya & sekarang tetap utuh
+  const start = chat.summary?.upto || 0;
+  if (keepFrom <= start) return;
+  const oldPart = buildApiMessages(msgs.slice(start, keepFrom), { saver: true, thinking: false, keepImages: 0 });
+  if (estimateTokens(oldPart) < settings.summaryThreshold) return;
+
+  emit({ type: 'notice', text: '📝 Merangkum percakapan lama supaya hemat token…' });
+  const transcript = transcriptForSummary(msgs.slice(start, keepFrom));
+  const body = {
+    model: settings.model,
+    stream: false,
+    max_tokens: 1200,
+    messages: [
+      {
+        role: 'system',
+        content: 'Kamu peringkas percakapan. Buat ringkasan padat (maks ~350 kata, Bahasa Indonesia, poin-poin) yang menyimpan: tujuan pengguna, fakta penting tentang PC/proyeknya (path, nama file, error, temuan), keputusan & preferensi pengguna, apa yang sudah dikerjakan, dan apa yang belum selesai. Jangan menambah info baru.',
+      },
+      {
+        role: 'user',
+        content: (chat.summary?.text ? `Ringkasan sebelumnya:\n${chat.summary.text}\n\n` : '') + `Percakapan untuk diringkas:\n${transcript.slice(-60000)}`,
+      },
+    ],
+  };
+  if (isOfficialUrl(settings.baseUrl)) body.thinking = { type: 'disabled' };
+  try {
+    const res = await postChat(settings, body, signal);
+    if (!res.ok) { await res.text().catch(() => ''); return; }
+    const j = await res.json();
+    const text = j.choices?.[0]?.message?.content?.trim();
+    if (!text) return;
+    const usage = storage.normalizeUsage(j.usage);
+    if (usage) emit({ type: 'usage', usage: storage.addUsage(usage) });
+    chat.summary = { text, upto: keepFrom, at: Date.now() };
+    storage.saveChat(chat);
+    emit({ type: 'notice', text: `📝 Percakapan lama sudah dirangkum${usage ? ` (${usage.total.toLocaleString('id-ID')} token sekali pakai)` : ''}. Pesan berikutnya jadi lebih hemat.` });
+  } catch {
+    // gagal meringkas tidak masalah, lanjut seperti biasa
+  }
+}
+
+// ======================================================================
+// Loop agen
+// ======================================================================
 /**
  * Jalankan satu putaran agen sampai AI selesai menjawab.
  * ctx: { chat, emit(event), signal, requestApproval(callId) => Promise<{approved, note}>, env }
@@ -221,9 +289,10 @@ function explainNetworkError(e) {
 async function runAgent(ctx) {
   const { chat, emit, signal, requestApproval, env } = ctx;
   const settings = storage.getSettings();
-  if (!settings.apiKey) throw new Error('API key DeepSeek belum diisi. Buka ⚙️ Pengaturan dulu.');
+  if (!settings.apiKey) throw new Error('API key belum diisi. Buka ⚙️ Pengaturan dulu.');
 
-  const system = { role: 'system', content: buildSystemPrompt(env) };
+  await maybeSummarize(chat, settings, signal, emit);
+  let noSaver = false; // dipakai kalau server menolak riwayat yang dipangkas
 
   for (let step = 0; step < settings.maxSteps; step++) {
     if (signal.aborted) return;
@@ -234,32 +303,76 @@ async function runAgent(ctx) {
         throw new Error(`💰 Kuota token habis: terpakai ${used.toLocaleString('id-ID')} dari ${b.tokenBudget.toLocaleString('id-ID')} token. Tambah kuota atau reset penghitung di menu Pemakaian token.`);
       }
     }
-    const body = {
-      model: settings.model,
-      messages: [system, ...buildApiMessages(chat.messages, settings)],
-      tools: TOOL_DEFS,
-      stream: true,
-      stream_options: { include_usage: true },
-      thinking: { type: settings.thinking ? 'enabled' : 'disabled' },
-    };
-    if (settings.thinking && settings.reasoningEffort) body.reasoning_effort = settings.reasoningEffort;
 
-    emit({ type: 'assistant_start' });
+    const toolMode = pickToolMode(chat, b);
+    const tools = toolMode === 'full' ? TOOL_DEFS : toolMode === 'light' ? [USE_PC_TOOL] : null;
+    let systemText = buildSystemPrompt(env, toolMode);
+    if (chat.summary?.text && b.contextSaver) systemText += `\n\n## Ringkasan percakapan sebelumnya\n${chat.summary.text}`;
+    const buildBody = (saver) => {
+      const body = {
+        model: b.model,
+        messages: [
+          { role: 'system', content: systemText },
+          ...buildApiMessages(chat.messages, {
+            keepImages: b.keepImages,
+            thinking: b.thinking,
+            saver,
+            startIndex: saver && chat.summary ? chat.summary.upto : 0,
+            needReasoning: !!tools,
+            collapsePrevious: saver && toolMode !== 'full',
+          }),
+        ],
+        stream: true,
+        stream_options: { include_usage: true },
+        thinking: { type: b.thinking ? 'enabled' : 'disabled' },
+      };
+      if (tools) body.tools = tools;
+      if (b.thinking && b.reasoningEffort) body.reasoning_effort = b.reasoningEffort;
+      return body;
+    };
+    let body = buildBody(b.contextSaver && !noSaver);
+
+    emit({ type: 'assistant_start', toolMode });
     let result;
     for (let attempt = 0; ; attempt++) {
       try {
-        result = await streamCompletion(settings, body, signal, emit);
+        result = await streamCompletion(b, body, signal, emit);
         break;
       } catch (e) {
-        if (signal.aborted || !isNetworkError(e) || attempt >= 3) throw explainNetworkError(e);
-        const wait = 2000 * (attempt + 1);
-        emit({ type: 'retry_reset' });
-        emit({ type: 'notice', text: `Koneksi ke server terputus (${netCode(e)}). Coba ulang ${attempt + 1}/3 dalam ${wait / 1000} detik…` });
-        await new Promise((r) => setTimeout(r, wait));
         if (signal.aborted) return;
-        emit({ type: 'assistant_start' });
+        // Server resmi menolak riwayat yang dipangkas (reasoning_content) → kirim versi utuh sekali
+        if (e instanceof ApiError && e.status === 400 && /reasoning/i.test(e.message) && !noSaver) {
+          noSaver = true;
+          body = buildBody(false);
+          emit({ type: 'notice', text: 'Server butuh riwayat lengkap, mengirim ulang tanpa pemangkasan…' });
+          emit({ type: 'retry_reset' });
+          emit({ type: 'assistant_start', toolMode });
+          continue;
+        }
+        if (!isNetworkError(e)) throw e;
+
+        // Koneksi putus. Kalau jawaban teks sudah lumayan panjang, SIMPAN saja (jangan minta ulang dari awal = hemat token)
+        const p = e.partial;
+        const partialTools = (p?.tool_calls || []).filter(Boolean).length;
+        if (p && !partialTools && p.content.trim().length >= 150) {
+          const msg = { role: 'assistant', content: p.content + '\n\n_⚠️ Jawaban terputus karena koneksi. Ketik **lanjut** untuk meneruskan._', ts: Date.now() };
+          if (p.reasoning_content) msg.reasoning_content = p.reasoning_content;
+          chat.messages.push(msg);
+          storage.saveChat(chat);
+          emit({ type: 'assistant_end', message: msg });
+          emit({ type: 'notice', text: 'Koneksi terputus, jawaban yang sudah masuk disimpan (tidak diulang dari awal supaya token tidak terbuang).' });
+          return;
+        }
+        if (attempt >= b.autoRetry) throw explainNetworkError(e);
+        emit({ type: 'retry_reset' });
+        const ok = await waitForServer(b, signal, emit, `Koneksi terputus (${netCode(e)}).`);
+        if (signal.aborted) return;
+        if (!ok) throw new Error(`Server tidak bisa dihubungi selama 1 menit [${netCode(e)}]. Dihentikan supaya token tidak terbuang. Hasil sebelumnya tersimpan, ketik "lanjut" nanti.`);
+        emit({ type: 'notice', text: `Server sudah merespons, kirim ulang (${attempt + 1}/${b.autoRetry})…` });
+        emit({ type: 'assistant_start', toolMode });
       }
     }
+
     const { msg, usage: rawUsage } = result;
     msg.ts = Date.now();
     const usage = storage.normalizeUsage(rawUsage);
@@ -282,11 +395,29 @@ async function runAgent(ctx) {
       let parseError = null;
       try { args = call.function.arguments ? JSON.parse(call.function.arguments) : {}; } catch (e) { parseError = e; }
 
+      const toolMsg = { role: 'tool', tool_call_id: call.id, name, content: '', status: 'ok', ts: Date.now() };
+
+      // Tool mini: aktifkan alat PC (tidak perlu izin, tidak menyentuh PC)
+      if (name === 'use_pc_tools') {
+        toolMsg.content = 'Alat-alat PC sudah aktif. Lanjutkan permintaan pengguna memakai tools yang tersedia.';
+        emit({ type: 'tool_start', call: { id: call.id, name, args }, needsApproval: false });
+        chat.messages.push(toolMsg);
+        storage.saveChat(chat);
+        emit({ type: 'tool_end', id: call.id, message: toolMsg });
+        continue;
+      }
+      if (toolMode !== 'full') {
+        toolMsg.content = `Tool ${name} belum aktif. Panggil use_pc_tools dulu.`;
+        toolMsg.status = 'error';
+        chat.messages.push(toolMsg);
+        storage.saveChat(chat);
+        emit({ type: 'tool_end', id: call.id, message: toolMsg });
+        continue;
+      }
+
       const cur = storage.getSettings();
       const ask = !parseError && needsApproval(name, args, cur.approvalMode);
       emit({ type: 'tool_start', call: { id: call.id, name, args }, needsApproval: ask });
-
-      const toolMsg = { role: 'tool', tool_call_id: call.id, name, content: '', status: 'ok', ts: Date.now() };
 
       if (parseError) {
         toolMsg.content = 'Argumen tool bukan JSON yang valid: ' + parseError.message;
@@ -325,4 +456,4 @@ async function runAgent(ctx) {
   emit({ type: 'error', message: `Berhenti: sudah mencapai batas ${settings.maxSteps} langkah. Ketik "lanjut" untuk meneruskan.` });
 }
 
-module.exports = { runAgent, buildApiMessages };
+module.exports = { runAgent, buildApiMessages, pickToolMode };
