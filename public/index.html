@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Asisten PC · DeepSeek</title>
+  <title>DeepSeek Chat · Lokal</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖥️</text></svg>" />
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -11,8 +11,8 @@
   <div id="app">
     <aside id="sidebar">
       <div class="brand">
-        <span class="logo">🖥️</span>
-        <span>Asisten PC</span>
+        <span class="logo">🐳</span>
+        <span>DeepSeek Chat</span>
       </div>
       <button id="newChatBtn" class="btn-new">＋ Chat baru</button>
       <div id="chatList" class="chat-list"></div>
@@ -33,17 +33,9 @@
 
       <section id="messages" class="messages">
         <div id="welcome" class="welcome">
-          <div class="welcome-logo">🖥️</div>
-          <h1>Halo! Aku Asisten PC kamu.</h1>
-          <p>Aku bisa cek, bersihkan, perbaiki, dan update PC ini. Coba salah satu:</p>
-          <div class="suggestions">
-            <button class="sugg">Cek kesehatan PC-ku dan kasih laporan lengkap</button>
-            <button class="sugg">Update semua aplikasi pakai winget</button>
-            <button class="sugg">PC-ku lemot, tolong cari penyebabnya</button>
-            <button class="sugg">Bersihkan file sampah dan temp</button>
-            <button class="sugg">Internet sering putus, tolong diagnosa</button>
-            <button class="sugg">Ambil screenshot dan jelaskan apa yang ada di layarku</button>
-          </div>
+          <div class="welcome-logo">🐳</div>
+          <h1>Hai! Mau ngobrol apa hari ini?</h1>
+          <p>Tanya apa saja, ajak diskusi, minta dibuatkan tulisan atau kode.<br>Kalau butuh, aku juga bisa langsung mengurus PC-mu.</p>
         </div>
       </section>
 
@@ -52,7 +44,7 @@
         <div class="composer">
           <button id="attachBtn" class="btn-icon" title="Lampirkan gambar">📎</button>
           <input id="fileInput" type="file" accept="image/*" multiple hidden />
-          <textarea id="input" rows="1" placeholder="Suruh aku ngapain di PC-mu… (Enter kirim, Shift+Enter baris baru)"></textarea>
+          <textarea id="input" rows="1" placeholder="Ketik pesan… (Enter kirim, Shift+Enter baris baru)"></textarea>
           <button id="sendBtn" class="btn-send" title="Kirim">➤</button>
           <button id="stopBtn" class="btn-stop hidden" title="Hentikan">■</button>
         </div>

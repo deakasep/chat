@@ -1,4 +1,4 @@
-// UI Asisten PC
+// UI DeepSeek Chat lokal
 (() => {
   const $ = (s, el = document) => el.querySelector(s);
   const h = (tag, cls, html) => {
@@ -158,7 +158,7 @@
     if (state.turn && state.turn.isConnected && els.messages.lastElementChild === state.turn.parentElement) return state.turn;
     els.welcome.classList.add('hidden');
     const wrap = h('div', 'msg assistant');
-    wrap.append(h('div', 'avatar', '🖥️ <span>Asisten PC</span>'));
+    wrap.append(h('div', 'avatar', '🐳 <span>DeepSeek</span>'));
     const body = h('div', 'turn-body');
     wrap.append(body);
     els.messages.append(wrap);
@@ -512,11 +512,11 @@
 
   function notifyApproval() {
     if (document.hidden) {
-      document.title = '⚠️ Butuh izin · Asisten PC';
+      document.title = '⚠️ Butuh izin · DeepSeek Chat';
       try { new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=').play(); } catch {}
     }
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = 'Asisten PC · DeepSeek'; });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = 'DeepSeek Chat · Lokal'; });
 
   // ---------------- Lampiran gambar ----------------
   function addFiles(files) {
@@ -662,8 +662,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { els.modal.classList.add('hidden'); els.lightbox.classList.add('hidden'); }
   });
-  for (const b of document.querySelectorAll('.sugg')) b.onclick = () => sendMessage(b.textContent);
-
+  
   // Tombol salin kode & lightbox gambar
   document.addEventListener('click', (e) => {
     const t = e.target;

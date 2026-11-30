@@ -251,7 +251,7 @@ server.listen(PORT, HOST, async () => {
   const url = `http://localhost:${PORT}`;
   console.log('');
   console.log('  ==============================================');
-  console.log('   Asisten PC (DeepSeek) sudah jalan!');
+  console.log('   DeepSeek Chat lokal sudah jalan!');
   console.log('   Buka di browser: ' + url);
   console.log('   Mode Administrator: ' + (env.isAdmin ? 'YA' : 'TIDAK'));
   console.log('   Tutup jendela ini untuk mematikan server.');
