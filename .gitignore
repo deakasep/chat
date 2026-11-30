@@ -1,0 +1,5 @@
+# Data pribadi: API key, riwayat chat, screenshot. JANGAN di-upload.
+data/
+node_modules/
+*.log
+.env

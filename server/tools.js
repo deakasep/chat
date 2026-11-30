@@ -1,0 +1,419 @@
+// Daftar "tangan" AI: semua tools yang bisa dipanggil DeepSeek, dan cara menjalankannya di PC.
+const fs = require('fs');
+const fsp = require('fs/promises');
+const os = require('os');
+const path = require('path');
+const { runPowerShell, IS_WIN } = require('./powershell');
+const storage = require('./storage');
+
+const COMPUTER_PS1 = path.join(__dirname, '..', 'scripts', 'computer.ps1');
+const SCREEN_MAX_W = 1366;
+
+// Skala screenshot terakhir: koordinat dari AI (piksel gambar) -> piksel layar asli
+let lastScale = 1;
+
+const fn = (name, description, properties, required = []) => ({
+  type: 'function',
+  function: { name, description, parameters: { type: 'object', properties, required } },
+});
+
+const TOOL_DEFS = [
+  fn(
+    'run_powershell',
+    'Jalankan perintah/script PowerShell 5.1 di PC Windows pengguna dan dapatkan output-nya. Dipakai untuk hampir semua hal: diagnosa, update aplikasi (winget), perbaikan sistem (sfc, DISM), jaringan, proses, service, registry, dll. Perintah harus non-interaktif.',
+    {
+      command: { type: 'string', description: 'Script PowerShell yang akan dijalankan.' },
+      reason: { type: 'string', description: 'Penjelasan singkat (Bahasa Indonesia) untuk pengguna: apa yang dilakukan perintah ini dan kenapa.' },
+      timeout_sec: { type: 'integer', description: 'Batas waktu dalam detik. Pakai nilai besar (mis. 1800) untuk winget upgrade, sfc, DISM.' },
+    },
+    ['command', 'reason']
+  ),
+  fn('system_info', 'Ringkasan info PC: OS, CPU, RAM, disk, GPU, uptime, status admin, baterai, jaringan. Panggil ini dulu saat diagnosa.', {}),
+  fn(
+    'list_dir',
+    'Lihat isi folder (nama, tipe, ukuran, tanggal ubah).',
+    { path: { type: 'string', description: 'Path folder. Boleh pakai ~ atau %USERPROFILE%.' } },
+    ['path']
+  ),
+  fn(
+    'read_file',
+    'Baca isi file teks (log, config, script).',
+    {
+      path: { type: 'string' },
+      start_line: { type: 'integer', description: 'Mulai dari baris ke berapa (1 = awal). Opsional.' },
+      max_lines: { type: 'integer', description: 'Jumlah baris maksimal. Default 400.' },
+    },
+    ['path']
+  ),
+  fn(
+    'search_files',
+    'Cari file/folder berdasarkan nama (mendukung wildcard * dan ?) di dalam sebuah folder, rekursif.',
+    {
+      root: { type: 'string', description: 'Folder awal pencarian.' },
+      pattern: { type: 'string', description: 'Pola nama, mis. *.log atau *chrome*' },
+      max_results: { type: 'integer', description: 'Default 100.' },
+    },
+    ['root', 'pattern']
+  ),
+  fn(
+    'write_file',
+    'Buat atau timpa file teks dengan isi baru (folder dibuat otomatis).',
+    {
+      path: { type: 'string' },
+      content: { type: 'string' },
+      reason: { type: 'string', description: 'Kenapa file ini ditulis.' },
+    },
+    ['path', 'content', 'reason']
+  ),
+  fn(
+    'edit_file',
+    'Ganti sebagian isi file teks: old_text (harus persis dan unik) diganti new_text.',
+    {
+      path: { type: 'string' },
+      old_text: { type: 'string' },
+      new_text: { type: 'string' },
+      reason: { type: 'string' },
+    },
+    ['path', 'old_text', 'new_text', 'reason']
+  ),
+  fn(
+    'delete_path',
+    'Hapus file atau folder dengan memindahkannya ke Recycle Bin (masih bisa dikembalikan).',
+    { path: { type: 'string' }, reason: { type: 'string' } },
+    ['path', 'reason']
+  ),
+  fn(
+    'download_file',
+    'Download file dari internet (http/https) ke PC.',
+    {
+      url: { type: 'string' },
+      path: { type: 'string', description: 'Lokasi simpan, termasuk nama file.' },
+      reason: { type: 'string' },
+    },
+    ['url', 'path', 'reason']
+  ),
+  fn(
+    'open',
+    'Buka aplikasi, file, folder, atau URL (seperti double-click / Start-Process).',
+    {
+      target: { type: 'string', description: 'mis. notepad, C:\\folder\\file.pdf, https://..., ms-settings:windowsupdate' },
+      args: { type: 'string', description: 'Argumen tambahan (opsional).' },
+    },
+    ['target']
+  ),
+  fn(
+    'screenshot',
+    'Ambil screenshot layar utama untuk MELIHAT apa yang ada di layar. Koordinat untuk tool mouse memakai piksel dari gambar screenshot ini. Titik lingkaran merah = posisi kursor.',
+    {}
+  ),
+  fn(
+    'mouse',
+    'Kontrol mouse. Koordinat x,y memakai piksel dari screenshot terakhir. Setelah aksi, screenshot baru otomatis dikirim.',
+    {
+      action: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'middle_click', 'scroll', 'drag'] },
+      x: { type: 'integer' },
+      y: { type: 'integer' },
+      x2: { type: 'integer', description: 'Tujuan untuk drag.' },
+      y2: { type: 'integer', description: 'Tujuan untuk drag.' },
+      amount: { type: 'integer', description: 'Untuk scroll: positif = ke atas, negatif = ke bawah (satuan "klik" roda mouse).' },
+    },
+    ['action']
+  ),
+  fn(
+    'keyboard',
+    'Ketik teks atau tekan kombinasi tombol di jendela yang sedang aktif. Setelah aksi, screenshot baru otomatis dikirim.',
+    {
+      action: { type: 'string', enum: ['type', 'keys'] },
+      text: { type: 'string', description: 'Untuk action=type: teks yang diketik.' },
+      keys: { type: 'string', description: 'Untuk action=keys: kombinasi seperti ctrl+c, alt+f4, win+r, enter, ctrl+shift+esc' },
+    },
+    ['action']
+  ),
+  fn('wait', 'Tunggu beberapa detik (mis. menunggu aplikasi terbuka).', { seconds: { type: 'number' } }, ['seconds']),
+];
+
+// ---------- Aturan izin ----------
+const READ_ONLY_TOOLS = new Set(['system_info', 'list_dir', 'read_file', 'search_files', 'screenshot', 'wait']);
+
+const DANGER_RE =
+  /(\b(remove|set|new|stop|start|restart|install|uninstall|update|enable|disable|clear|move|copy|rename|add|invoke|register|unregister|suspend|resume|mount|dismount|initialize|repair|reset|import|export|expand|compress|out-file|tee-object|format-volume|format-disk)-|\biex\b|\bdel\b|\berase\b|\brd\b|\brm\b|\brmdir\b|\bmkdir\b|\bmd\b|shutdown|logoff|bcdedit|diskpart|bootrec|takeown|icacls|cacls|cipher|\breg\s+(add|delete|import|load|restore|copy)|\bnet\s+(user|stop|start|localgroup|share)|\bsc(\.exe)?\s+(stop|start|delete|config|create)|\bwinget\s+(install|uninstall|upgrade\s+\S|import|source)|\bchoco\b|\bscoop\b|\bmsiexec\b|\bsfc\b|\bdism\b|\bchkdsk\s+\S|ipconfig\s+\/(release|renew)|netsh\s+\S+\s+(set|add|delete|reset)|\bpowercfg\s+\/(change|setactive|delete|h)|>|\.(stop|start|kill|delete|remove|terminate|uninstall|setvalue|setinfo|create|invoke|put|write\w*|move\w*|copy\w*|change\w*|append\w*|replace)\s*\(|::|&\s*["'$({]|`)/i;
+
+const SAFE_FIRST = [
+  /^get-/, /^test-/, /^select-/, /^measure-/, /^format-(list|table|wide|custom)\b/, /^sort-/, /^where-/, /^group-/,
+  /^convertto-/, /^convertfrom-/, /^out-string\b/, /^out-null\b/, /^write-output\b/, /^write-host\b/, /^echo\b/,
+  /^whoami\b/, /^hostname\b/, /^systeminfo\b/, /^ipconfig\b/, /^tasklist\b/, /^driverquery\b/, /^nslookup\b/,
+  /^ping\b/, /^tracert\b/, /^pathping\b/, /^netstat\b/, /^winget\s+(list|search|show|upgrade)\b/, /^dir\b/, /^ls\b/,
+  /^cat\b/, /^type\b/, /^findstr\b/, /^foreach-object\b/, /^%\s*\{/, /^\?\s*\{/, /^"/, /^'/, /^\$[\w:.\[\]]+(\s*[-+*\/%]\s*[\w.$]+)*$/,
+];
+
+function isReadOnlyCommand(cmd) {
+  if (!cmd || DANGER_RE.test(cmd)) return false;
+  const segments = cmd.split(/\r?\n|;|\|\||&&|\|/);
+  for (let seg of segments) {
+    seg = seg.trim().toLowerCase();
+    if (!seg || seg.startsWith('#') || seg === '{' || seg === '}' || seg === ')') continue;
+    seg = seg.replace(/^\$[\w:]+\s*=\s*/, '').replace(/^\(+/, '').trim();
+    if (!seg) continue;
+    if (!SAFE_FIRST.some((re) => re.test(seg))) return false;
+  }
+  return true;
+}
+
+function needsApproval(name, args, mode) {
+  if (mode === 'auto') return false;
+  if (mode === 'ask') return name !== 'wait';
+  // smart
+  if (READ_ONLY_TOOLS.has(name)) return false;
+  if (name === 'run_powershell') return !isReadOnlyCommand(String(args.command || ''));
+  return true;
+}
+
+// ---------- Helper ----------
+function expandPath(p) {
+  if (!p || typeof p !== 'string') throw new Error('Path wajib diisi');
+  let s = p.trim().replace(/^["']|["']$/g, '');
+  s = s.replace(/%([^%]+)%/g, (_, v) => process.env[v] ?? process.env[v.toUpperCase()] ?? `%${v}%`);
+  s = s.replace(/\$env:(\w+)/gi, (_, v) => process.env[v] ?? '');
+  if (s === '~' || s.startsWith('~/') || s.startsWith('~\\')) s = path.join(os.homedir(), s.slice(1));
+  return path.resolve(s);
+}
+
+function fmtSize(n) {
+  if (n == null) return '';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : n) + ' ' + u[i];
+}
+
+function wildcardToRegex(p) {
+  const esc = p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp('^' + esc + '$', 'i');
+}
+
+async function runComputer(args, signal) {
+  if (!IS_WIN) throw new Error('Kontrol layar/mouse/keyboard hanya tersedia di Windows.');
+  const r = await runPowerShell(null, { file: COMPUTER_PS1, env: { AGENT_ARGS: JSON.stringify(args) }, timeoutSec: 60, signal });
+  const line = r.output.trim().split(/\r?\n/).filter(Boolean).pop() || '';
+  let parsed;
+  try { parsed = JSON.parse(line); } catch { throw new Error('Gagal: ' + r.output.trim().slice(0, 2000)); }
+  return parsed;
+}
+
+async function takeScreenshot(signal) {
+  const name = storage.newShotName('jpg');
+  const out = storage.shotPath(name);
+  const info = await runComputer({ action: 'screenshot', out, maxWidth: SCREEN_MAX_W }, signal);
+  lastScale = info.scale || 1;
+  const cx = Math.round(info.cursorX * lastScale);
+  const cy = Math.round(info.cursorY * lastScale);
+  return {
+    text: `Screenshot ${info.imgW}x${info.imgH} piksel (layar asli ${info.screenW}x${info.screenH}). Kursor di (${cx}, ${cy}). Gunakan koordinat piksel gambar ini untuk tool mouse.`,
+    image: name,
+  };
+}
+
+const toReal = (v) => (v == null ? v : Math.round(Number(v) / lastScale));
+
+// ---------- Eksekusi ----------
+async function executeTool(name, args, ctx) {
+  const { signal, onOutput, settings } = ctx;
+  switch (name) {
+    case 'run_powershell': {
+      const timeout = Math.min(Number(args.timeout_sec) || settings.commandTimeoutSec, 7200);
+      const r = await runPowerShell(String(args.command || ''), { timeoutSec: timeout, onOutput, signal });
+      let text = r.output.trim() || '(tidak ada output)';
+      if (r.timedOut) text += `\n\n[Dihentikan: melewati batas waktu ${timeout} detik]`;
+      if (r.aborted) text += '\n\n[Dihentikan oleh pengguna]';
+      return { text: `Exit code: ${r.code}\n${text}`, isError: r.code !== 0 };
+    }
+
+    case 'system_info': {
+      if (!IS_WIN) {
+        return { text: JSON.stringify({ platform: process.platform, release: os.release(), cpus: os.cpus().length, totalMemGB: (os.totalmem() / 1e9).toFixed(1), freeMemGB: (os.freemem() / 1e9).toFixed(1), home: os.homedir() }, null, 2) };
+      }
+      const script = `
+$os = Get-CimInstance Win32_OperatingSystem
+$cs = Get-CimInstance Win32_ComputerSystem
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+[ordered]@{
+  OS = "$($os.Caption) $($os.Version) build $($os.BuildNumber)"
+  Komputer = "$($cs.Manufacturer) $($cs.Model)"
+  User = "$env:USERNAME @ $env:COMPUTERNAME"
+  Admin = $isAdmin
+  CPU = "$($cpu.Name) ($($cpu.NumberOfCores) core / $($cpu.NumberOfLogicalProcessors) thread), load $($cpu.LoadPercentage)%"
+  RAM = "{0:N1} GB terpakai dari {1:N1} GB" -f (($os.TotalVisibleMemorySize - $os.FreePhysicalMemory)/1MB), ($os.TotalVisibleMemorySize/1MB)
+  Uptime = ((Get-Date) - $os.LastBootUpTime).ToString("d' hari 'h' jam 'm' menit'")
+  Disk = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { "{0} {1:N1} GB kosong dari {2:N1} GB ({3})" -f $_.DeviceID, ($_.FreeSpace/1GB), ($_.Size/1GB), $_.FileSystem })
+  GPU = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) driver $($_.DriverVersion)" })
+  Baterai = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | ForEach-Object { "$($_.EstimatedChargeRemaining)%" })
+  Jaringan = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up' | ForEach-Object { "$($_.Name) ($($_.InterfaceDescription)) $($_.LinkSpeed)" })
+  BootCamp = [bool](Get-Service -Name 'Bootcamp*','KeyAgent' -ErrorAction SilentlyContinue)
+} | ConvertTo-Json -Depth 3`;
+      const r = await runPowerShell(script, { timeoutSec: 60, signal });
+      return { text: r.output.trim(), isError: r.code !== 0 };
+    }
+
+    case 'list_dir': {
+      const dir = expandPath(args.path);
+      const entries = await fsp.readdir(dir, { withFileTypes: true });
+      const rows = [];
+      for (const e of entries.slice(0, 500)) {
+        let st = null;
+        try { st = await fsp.stat(path.join(dir, e.name)); } catch {}
+        const isDir = e.isDirectory();
+        rows.push(`${isDir ? '[DIR] ' : '      '}${e.name}${isDir ? '' : '  ' + fmtSize(st?.size)}${st ? '  ' + st.mtime.toISOString().slice(0, 16).replace('T', ' ') : ''}`);
+      }
+      const more = entries.length > 500 ? `\n... dan ${entries.length - 500} item lain` : '';
+      return { text: `${dir} (${entries.length} item)\n` + rows.join('\n') + more };
+    }
+
+    case 'read_file': {
+      const file = expandPath(args.path);
+      const st = await fsp.stat(file);
+      if (st.size > 50 * 1024 * 1024) throw new Error(`File terlalu besar (${fmtSize(st.size)}). Pakai run_powershell Get-Content -Tail.`);
+      let content = await fsp.readFile(file);
+      let s = content[0] === 0xff && content[1] === 0xfe ? content.toString('utf16le') : content.toString('utf8');
+      const lines = s.split(/\r?\n/);
+      const start = Math.max(1, Number(args.start_line) || 1);
+      const max = Math.min(Number(args.max_lines) || 400, 3000);
+      const slice = lines.slice(start - 1, start - 1 + max);
+      const body = slice.map((l, i) => `${start + i}: ${l}`).join('\n');
+      const info = `${file} — ${lines.length} baris, ${fmtSize(st.size)}. Menampilkan baris ${start}-${start + slice.length - 1}.`;
+      return { text: info + '\n' + body.slice(0, 60000) };
+    }
+
+    case 'search_files': {
+      const root = expandPath(args.root);
+      const re = wildcardToRegex(String(args.pattern || '*'));
+      const max = Math.min(Number(args.max_results) || 100, 1000);
+      const results = [];
+      const queue = [root];
+      let visited = 0;
+      while (queue.length && results.length < max && visited < 200000) {
+        if (signal?.aborted) break;
+        const dir = queue.shift();
+        let entries;
+        try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+        for (const e of entries) {
+          visited++;
+          const full = path.join(dir, e.name);
+          if (re.test(e.name)) results.push((e.isDirectory() ? '[DIR] ' : '') + full);
+          if (results.length >= max) break;
+          if (e.isDirectory() && !e.isSymbolicLink()) queue.push(full);
+        }
+      }
+      return { text: results.length ? results.join('\n') : 'Tidak ditemukan.' };
+    }
+
+    case 'write_file': {
+      const file = expandPath(args.path);
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      let backup = '';
+      if (fs.existsSync(file)) {
+        const bak = file + '.bak';
+        await fsp.copyFile(file, bak);
+        backup = ` (file lama dicadangkan ke ${bak})`;
+      }
+      await fsp.writeFile(file, String(args.content ?? ''), 'utf8');
+      return { text: `Berhasil menulis ${file}${backup}` };
+    }
+
+    case 'edit_file': {
+      const file = expandPath(args.path);
+      const s = await fsp.readFile(file, 'utf8');
+      const oldT = String(args.old_text ?? '');
+      if (!oldT) throw new Error('old_text kosong');
+      const count = s.split(oldT).length - 1;
+      if (count === 0) throw new Error('old_text tidak ditemukan di file. Baca file dulu dan salin teksnya persis.');
+      if (count > 1) throw new Error(`old_text ditemukan ${count} kali. Tambahkan teks di sekitarnya supaya unik.`);
+      await fsp.copyFile(file, file + '.bak');
+      await fsp.writeFile(file, s.replace(oldT, () => String(args.new_text ?? '')), 'utf8');
+      return { text: `Berhasil mengedit ${file} (cadangan: ${file}.bak)` };
+    }
+
+    case 'delete_path': {
+      const p = expandPath(args.path);
+      if (!fs.existsSync(p)) throw new Error('Path tidak ada: ' + p);
+      if (!IS_WIN) {
+        await fsp.rm(p, { recursive: true, force: true });
+        return { text: 'Dihapus: ' + p };
+      }
+      const script = `
+Add-Type -AssemblyName Microsoft.VisualBasic
+$p = $env:AGENT_PATH
+if (Test-Path -LiteralPath $p -PathType Container) {
+  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
+} else {
+  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
+}
+"OK"`;
+      const r = await runPowerShell(script, { env: { AGENT_PATH: p }, timeoutSec: 600, signal });
+      if (r.code !== 0) throw new Error(r.output.trim());
+      return { text: `Dipindahkan ke Recycle Bin: ${p}` };
+    }
+
+    case 'download_file': {
+      const url = String(args.url || '');
+      if (!/^https?:\/\//i.test(url)) throw new Error('URL harus http/https');
+      const file = expandPath(args.path);
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      const res = await fetch(url, { signal, redirect: 'follow' });
+      if (!res.ok) throw new Error(`Download gagal: HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      await fsp.writeFile(file, buf);
+      return { text: `Tersimpan ${file} (${fmtSize(buf.length)})` };
+    }
+
+    case 'open': {
+      if (!IS_WIN) throw new Error('open hanya untuk Windows');
+      const script = `
+if ($env:AGENT_ARGS2) { Start-Process -FilePath $env:AGENT_TARGET -ArgumentList $env:AGENT_ARGS2 } else { Start-Process -FilePath $env:AGENT_TARGET }
+"OK"`;
+      const r = await runPowerShell(script, { env: { AGENT_TARGET: String(args.target || ''), AGENT_ARGS2: String(args.args || '') }, timeoutSec: 60, signal });
+      if (r.code !== 0) throw new Error(r.output.trim());
+      return { text: `Dibuka: ${args.target}` };
+    }
+
+    case 'screenshot':
+      return await takeScreenshot(signal);
+
+    case 'mouse': {
+      const a = { action: args.action, x: toReal(args.x), y: toReal(args.y), x2: toReal(args.x2), y2: toReal(args.y2), amount: Number(args.amount) || 0 };
+      if (a.action !== 'scroll' && (a.x == null || a.y == null)) throw new Error('x dan y wajib diisi');
+      if (a.action === 'drag' && (a.x2 == null || a.y2 == null)) throw new Error('x2 dan y2 wajib untuk drag');
+      await runComputer(a, signal);
+      await sleep(700);
+      const shot = await takeScreenshot(signal);
+      return { text: `Mouse ${args.action} selesai. ` + shot.text, image: shot.image };
+    }
+
+    case 'keyboard': {
+      if (args.action === 'type') await runComputer({ action: 'type', text: String(args.text ?? '') }, signal);
+      else if (args.action === 'keys') await runComputer({ action: 'keys', keys: String(args.keys ?? '') }, signal);
+      else throw new Error('action harus type atau keys');
+      await sleep(700);
+      const shot = await takeScreenshot(signal);
+      return { text: `Keyboard ${args.action} selesai. ` + shot.text, image: shot.image };
+    }
+
+    case 'wait': {
+      const s = Math.min(Math.max(Number(args.seconds) || 1, 0.1), 120);
+      await sleep(s * 1000, signal);
+      return { text: `Sudah menunggu ${s} detik.` };
+    }
+
+    default:
+      throw new Error('Tool tidak dikenal: ' + name);
+  }
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+  });
+}
+
+module.exports = { TOOL_DEFS, executeTool, needsApproval, isReadOnlyCommand, expandPath };

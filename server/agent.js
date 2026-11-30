@@ -1,0 +1,220 @@
+// "Otak" penghubung: kirim chat ke DeepSeek, jalankan tool yang diminta, ulangi sampai selesai.
+const storage = require('./storage');
+const { TOOL_DEFS, executeTool, needsApproval } = require('./tools');
+const { buildSystemPrompt } = require('./prompt');
+
+// Ubah format chat yang disimpan menjadi format pesan API DeepSeek
+function buildApiMessages(messages, { keepImages = 3, thinking = true } = {}) {
+  // Hitung gambar dari belakang: hanya N gambar terbaru yang dikirim (hemat token)
+  let budget = keepImages;
+  const allow = new Set();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    const imgs = m.role === 'user' ? m.images || [] : m.image ? [m.image] : [];
+    for (const img of imgs) {
+      if (budget > 0) { allow.add(img); budget--; }
+    }
+  }
+
+  const toolContent = (m) => {
+    let content = m.content || '';
+    if (m.image && allow.has(m.image)) {
+      try {
+        return [
+          { type: 'text', text: content },
+          { type: 'image_url', image_url: { url: storage.imageToDataUrl(m.image) } },
+        ];
+      } catch {}
+    }
+    if (m.image) content += '\n[screenshot lama tidak dikirim ulang]';
+    return content;
+  };
+
+  const out = [];
+  let i = 0;
+  while (i < messages.length) {
+    const m = messages[i];
+    if (m.role === 'user') {
+      const imgs = (m.images || []).filter((x) => allow.has(x));
+      if (imgs.length) {
+        const parts = [{ type: 'text', text: m.content || '(lihat gambar)' }];
+        for (const img of imgs) {
+          try { parts.push({ type: 'image_url', image_url: { url: storage.imageToDataUrl(img) } }); } catch {}
+        }
+        out.push({ role: 'user', content: parts });
+      } else {
+        const note = m.images?.length ? '\n[gambar lama tidak dikirim ulang]' : '';
+        out.push({ role: 'user', content: (m.content || '') + note });
+      }
+      i++;
+    } else if (m.role === 'assistant') {
+      const msg = { role: 'assistant', content: m.content || '' };
+      if (thinking && m.reasoning_content) msg.reasoning_content = m.reasoning_content;
+      if (m.tool_calls?.length) msg.tool_calls = m.tool_calls;
+      out.push(msg);
+      i++;
+      if (m.tool_calls?.length) {
+        // Kumpulkan hasil tool sesudahnya; tool_call yang belum dijawab (proses dihentikan) diberi jawaban "dibatalkan"
+        const answered = new Set();
+        while (i < messages.length && messages[i].role === 'tool') {
+          const t = messages[i++];
+          answered.add(t.tool_call_id);
+          out.push({ role: 'tool', tool_call_id: t.tool_call_id, content: toolContent(t) });
+        }
+        for (const c of m.tool_calls) {
+          if (!answered.has(c.id)) out.push({ role: 'tool', tool_call_id: c.id, content: 'Dibatalkan (proses dihentikan).' });
+        }
+      }
+    } else {
+      i++; // pesan tool yatim: lewati
+    }
+  }
+  return out;
+}
+
+// Baca stream SSE dari DeepSeek
+async function streamCompletion(settings, body, signal, onEvent) {
+  const res = await fetch(settings.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + settings.apiKey },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    let text = await res.text().catch(() => '');
+    try { text = JSON.parse(text).error?.message || text; } catch {}
+    const hint =
+      res.status === 401 ? ' (API key salah)' :
+      res.status === 402 ? ' (saldo DeepSeek habis, isi saldo di platform.deepseek.com)' :
+      res.status === 429 ? ' (terlalu banyak request, tunggu sebentar)' : '';
+    throw new Error(`DeepSeek error ${res.status}${hint}: ${String(text).slice(0, 800)}`);
+  }
+
+  const msg = { role: 'assistant', content: '', reasoning_content: '', tool_calls: [] };
+  let usage = null;
+  const decoder = new TextDecoder();
+  let buf = '';
+  for await (const chunk of res.body) {
+    buf += decoder.decode(chunk, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') continue;
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      if (j.usage) usage = j.usage;
+      const d = j.choices?.[0]?.delta;
+      if (!d) continue;
+      if (d.reasoning_content) {
+        msg.reasoning_content += d.reasoning_content;
+        onEvent({ type: 'reasoning', text: d.reasoning_content });
+      }
+      if (d.content) {
+        msg.content += d.content;
+        onEvent({ type: 'content', text: d.content });
+      }
+      if (d.tool_calls) {
+        for (const tc of d.tool_calls) {
+          const i = tc.index ?? msg.tool_calls.length;
+          if (!msg.tool_calls[i]) msg.tool_calls[i] = { id: '', type: 'function', function: { name: '', arguments: '' } };
+          const t = msg.tool_calls[i];
+          if (tc.id) t.id = tc.id;
+          if (tc.function?.name) t.function.name += tc.function.name;
+          if (tc.function?.arguments) t.function.arguments += tc.function.arguments;
+        }
+      }
+    }
+  }
+  msg.tool_calls = msg.tool_calls.filter(Boolean);
+  msg.tool_calls.forEach((t, i) => { if (!t.id) t.id = 'call_' + Date.now() + '_' + i; });
+  if (!msg.tool_calls.length) delete msg.tool_calls;
+  if (!msg.reasoning_content) delete msg.reasoning_content;
+  return { msg, usage };
+}
+
+/**
+ * Jalankan satu putaran agen sampai AI selesai menjawab.
+ * ctx: { chat, emit(event), signal, requestApproval(callId) => Promise<{approved, note}>, env }
+ */
+async function runAgent(ctx) {
+  const { chat, emit, signal, requestApproval, env } = ctx;
+  const settings = storage.getSettings();
+  if (!settings.apiKey) throw new Error('API key DeepSeek belum diisi. Buka ⚙️ Pengaturan dulu.');
+
+  const system = { role: 'system', content: buildSystemPrompt(env) };
+
+  for (let step = 0; step < settings.maxSteps; step++) {
+    if (signal.aborted) return;
+    const body = {
+      model: settings.model,
+      messages: [system, ...buildApiMessages(chat.messages, settings)],
+      tools: TOOL_DEFS,
+      stream: true,
+      stream_options: { include_usage: true },
+      thinking: { type: settings.thinking ? 'enabled' : 'disabled' },
+    };
+    if (settings.thinking && settings.reasoningEffort) body.reasoning_effort = settings.reasoningEffort;
+
+    emit({ type: 'assistant_start' });
+    const { msg, usage } = await streamCompletion(settings, body, signal, emit);
+    msg.ts = Date.now();
+    chat.messages.push(msg);
+    storage.saveChat(chat);
+    emit({ type: 'assistant_end', message: msg, usage });
+
+    if (!msg.tool_calls) return; // selesai
+
+    for (const call of msg.tool_calls) {
+      if (signal.aborted) return;
+      const name = call.function.name;
+      let args = {};
+      let parseError = null;
+      try { args = call.function.arguments ? JSON.parse(call.function.arguments) : {}; } catch (e) { parseError = e; }
+
+      const cur = storage.getSettings();
+      const ask = !parseError && needsApproval(name, args, cur.approvalMode);
+      emit({ type: 'tool_start', call: { id: call.id, name, args }, needsApproval: ask });
+
+      const toolMsg = { role: 'tool', tool_call_id: call.id, name, content: '', status: 'ok', ts: Date.now() };
+
+      if (parseError) {
+        toolMsg.content = 'Argumen tool bukan JSON yang valid: ' + parseError.message;
+        toolMsg.status = 'error';
+      } else {
+        let decision = { approved: true };
+        if (ask) decision = await requestApproval(call.id);
+        if (signal.aborted) {
+          toolMsg.content = 'Dibatalkan (proses dihentikan pengguna).';
+          toolMsg.status = 'rejected';
+        } else if (!decision.approved) {
+          toolMsg.content = 'Pengguna MENOLAK aksi ini.' + (decision.note ? ' Pesan pengguna: ' + decision.note : '') + ' Jangan ulangi aksi yang sama.';
+          toolMsg.status = 'rejected';
+        } else {
+          emit({ type: 'tool_running', id: call.id });
+          try {
+            const r = await executeTool(name, args, {
+              signal,
+              settings: cur,
+              onOutput: (chunk) => emit({ type: 'tool_output', id: call.id, chunk }),
+            });
+            toolMsg.content = r.text;
+            if (r.image) toolMsg.image = r.image;
+            if (r.isError) toolMsg.status = 'error';
+          } catch (e) {
+            toolMsg.content = 'Error: ' + (e.message || String(e));
+            toolMsg.status = 'error';
+          }
+        }
+      }
+      chat.messages.push(toolMsg);
+      storage.saveChat(chat);
+      emit({ type: 'tool_end', id: call.id, message: toolMsg });
+    }
+  }
+  emit({ type: 'error', message: `Berhenti: sudah mencapai batas ${settings.maxSteps} langkah. Ketik "lanjut" untuk meneruskan.` });
+}
+
+module.exports = { runAgent, buildApiMessages };

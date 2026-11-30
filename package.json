@@ -1,0 +1,14 @@
+{
+  "name": "chat-pc-agent",
+  "version": "1.0.0",
+  "description": "Chatbot AI lokal (DeepSeek API) yang bisa mengontrol, memperbaiki, dan meng-update PC Windows.",
+  "main": "server/index.js",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

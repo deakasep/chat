@@ -1,1 +1,139 @@
-# chat
+# 🖥️ Asisten PC: Chatbot DeepSeek yang Bisa Mengontrol PC
+
+Chatbot AI yang jalan di **localhost PC kamu sendiri**. Otaknya **DeepSeek API**, tangannya **tools** yang bisa:
+
+- ⚡ Menjalankan **PowerShell** (update aplikasi, `sfc`, `DISM`, cek jaringan, proses, service, dll.)
+- 📁 Melihat, mencari, membaca, menulis, dan mengedit **file**
+- 🗑️ Menghapus file ke **Recycle Bin** (masih bisa dikembalikan)
+- ⬇️ Download file, 🚀 membuka aplikasi/URL
+- 📸 **Melihat layar** (screenshot) serta mengontrol **🖱️ mouse dan ⌨️ keyboard** (computer use)
+- 🖥️ Membuat laporan kesehatan PC
+
+Setiap aksi yang **mengubah** PC akan muncul sebagai kartu dengan tombol **✅ Jalankan / ❌ Tolak**.
+
+**Tanpa `npm install`.** Tidak ada library tambahan, cukup Node.js.
+
+---
+
+## 📦 1. Persiapan (sekali saja)
+
+### a. Install Node.js
+Download versi **LTS** di https://nodejs.org lalu install (Next terus).
+Atau buka PowerShell dan ketik:
+```powershell
+winget install OpenJS.NodeJS.LTS
+```
+
+### b. Ambil API key DeepSeek
+1. Buka https://platform.deepseek.com dan login.
+2. Isi saldo di menu **Top up** (pemakaian dihitung per token, murah).
+3. Buka **API Keys**, klik **Create new API key**, lalu salin key-nya (`sk-...`).
+
+### c. Download project ini
+Di halaman GitHub repo ini: klik **Code**, pilih **Download ZIP**, lalu ekstrak, misalnya ke `C:\AsistenPC`.
+(Atau kalau punya Git: `git clone https://github.com/deakasep/chat.git`)
+
+---
+
+## ▶️ 2. Menjalankan
+
+| File | Kapan dipakai |
+|---|---|
+| `start.bat` | Pemakaian biasa. Double-click. |
+| `start-admin.bat` | **Akses penuh** (perlu untuk `sfc`, `DISM`, install program, service, driver). Double-click lalu klik **Yes**. |
+
+Jendela hitam (server) akan terbuka dan browser otomatis membuka **http://localhost:3939**.
+Jangan tutup jendela hitam itu selama memakai chatbot. Menutupnya berarti mematikan server.
+
+> 💡 Bisa dibuat shortcut di Desktop: klik kanan `start-admin.bat`, pilih **Send to**, lalu **Desktop (create shortcut)**.
+
+---
+
+## ⚙️ 3. Isi pengaturan (pertama kali)
+
+Klik **⚙️ Pengaturan** di kiri bawah:
+
+1. **API Key DeepSeek**: tempel key `sk-...`.
+2. **Model**: klik **Muat daftar** untuk melihat model yang tersedia, lalu pilih.
+   - `deepseek-flash`: cepat, murah, bisa melihat gambar/screenshot (**disarankan**)
+   - `deepseek-v4-pro`: lebih pintar untuk masalah rumit
+3. **Mode berpikir**: nyalakan supaya AI lebih teliti.
+4. **Mode izin aksi**:
+   - ✋ **Tanya semua**: setiap aksi harus disetujui
+   - 🛡️ **Pintar (disarankan)**: aksi yang cuma melihat (cek info, baca file, screenshot) jalan otomatis; aksi yang mengubah PC minta izin
+   - ⚠️ **Full otomatis**: AI langsung eksekusi tanpa bertanya. Cepat tapi berisiko.
+5. Klik **Simpan**.
+
+---
+
+## 💬 4. Cara pakai
+
+Ketik perintah biasa dalam Bahasa Indonesia. Contoh:
+
+- "Cek kesehatan PC-ku dan kasih laporan lengkap"
+- "Update semua aplikasi"
+- "PC-ku lemot, cari penyebabnya dan perbaiki"
+- "Bersihkan file temp dan sampah"
+- "Internet sering putus, tolong diagnosa"
+- "Scan dan perbaiki file sistem Windows" *(butuh start-admin.bat)*
+- "Buka Notepad lalu ketik catatan belanja"
+- "Lihat layarku, ada error apa?"
+- "Cari file .pdf terbesar di folder Downloads"
+
+Yang akan terjadi:
+1. AI berpikir (klik **💭 Proses berpikir** untuk melihat isinya).
+2. AI memanggil tools. Setiap aksi muncul sebagai kartu (⚡ PowerShell, 📁 Lihat folder, dst.). Klik kartunya untuk melihat perintah dan output.
+3. Kalau kartu berwarna **kuning (Menunggu izin)**, baca perintahnya lalu klik:
+   - **✅ Jalankan** kalau setuju
+   - **❌ Tolak** kalau tidak. Bisa juga tulis alasan di kolom sebelah, misalnya "jangan hapus folder itu", dan AI akan menyesuaikan.
+4. Tombol **■** (stop) menghentikan AI kapan saja, termasuk perintah yang sedang berjalan.
+
+**Fitur lain:**
+- 📎 Lampirkan gambar, paste (Ctrl+V) screenshot, atau drag & drop gambar ke chat.
+- Riwayat chat tersimpan di sidebar kiri.
+- Saldo DeepSeek terlihat di Pengaturan.
+
+---
+
+## 🛡️ 5. Keamanan (penting!)
+
+- Server **hanya bisa diakses dari PC ini** (`127.0.0.1`). HP atau laptop lain di WiFi yang sama tidak bisa mengakses.
+- Website lain juga diblokir dari mengakses server ini.
+- **API key, riwayat chat, dan screenshot** disimpan di folder `data/` di PC kamu. Folder itu **tidak ikut ke GitHub** (sudah ada di `.gitignore`). **Jangan pernah meng-upload folder `data/`**, karena repo ini public.
+- File yang ditulis atau diedit AI otomatis dicadangkan sebagai `.bak`.
+- AI sudah diberi aturan: **tidak boleh update driver, BIOS, atau Boot Camp**, tidak boleh menyentuh partisi macOS, dan tidak boleh mematikan antivirus tanpa izin. Di Mac Boot Camp, driver harus dari Apple.
+- Sebelum perubahan besar, minta AI membuat **System Restore Point**: "buat restore point dulu".
+- Tetap **baca setiap perintah sebelum klik Jalankan**. AI bisa salah.
+
+---
+
+## 🧩 Struktur project
+
+```
+chat/
+├── start.bat / start-admin.bat   → jalankan server
+├── server/
+│   ├── index.js       → server lokal + API
+│   ├── agent.js       → loop AI: DeepSeek ↔ tools
+│   ├── tools.js       → semua tools + aturan izin
+│   ├── prompt.js      → instruksi & aturan untuk AI
+│   ├── powershell.js  → menjalankan PowerShell
+│   └── storage.js     → simpan settings & chat (folder data/)
+├── scripts/computer.ps1 → screenshot, mouse, keyboard
+└── public/            → tampilan web (HTML/CSS/JS)
+```
+
+---
+
+## ❓ Masalah umum
+
+| Masalah | Solusi |
+|---|---|
+| `Node.js belum terinstal` | Install Node.js LTS (langkah 1a), lalu tutup dan buka ulang `start.bat`. |
+| `DeepSeek error 401` | API key salah. Cek lagi di Pengaturan. |
+| `DeepSeek error 402` | Saldo DeepSeek habis. Top up di platform.deepseek.com. |
+| `DeepSeek error 400` soal `reasoning_content` | Kamu mengganti mode berpikir di tengah chat. Mulai **Chat baru**. |
+| Perintah gagal "Access denied" | Jalankan lewat `start-admin.bat`. |
+| Klik mouse tidak berpengaruh di aplikasi tertentu | Aplikasi itu jalan sebagai admin. Jalankan Asisten PC dengan `start-admin.bat`. |
+| `Port 3939 sudah dipakai` | Server sudah jalan. Langsung buka http://localhost:3939 |
+| Ganti port | Jalankan di CMD: `set PORT=4000 && start.bat` |

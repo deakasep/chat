@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Asisten PC · DeepSeek</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖥️</text></svg>" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand">
+        <span class="logo">🖥️</span>
+        <span>Asisten PC</span>
+      </div>
+      <button id="newChatBtn" class="btn-new">＋ Chat baru</button>
+      <div id="chatList" class="chat-list"></div>
+      <div class="sidebar-footer">
+        <div id="envBadge" class="env-badge"></div>
+        <button id="settingsBtn" class="btn-ghost">⚙️ Pengaturan</button>
+      </div>
+    </aside>
+
+    <main id="main">
+      <header class="topbar">
+        <button id="menuBtn" class="btn-icon" title="Menu">☰</button>
+        <div id="chatTitle" class="chat-title">Chat baru</div>
+        <div id="modeBadge" class="mode-badge" title="Mode izin (ubah di Pengaturan)"></div>
+      </header>
+
+      <div id="banner" class="banner hidden"></div>
+
+      <section id="messages" class="messages">
+        <div id="welcome" class="welcome">
+          <div class="welcome-logo">🖥️</div>
+          <h1>Halo! Aku Asisten PC kamu.</h1>
+          <p>Aku bisa cek, bersihkan, perbaiki, dan update PC ini. Coba salah satu:</p>
+          <div class="suggestions">
+            <button class="sugg">Cek kesehatan PC-ku dan kasih laporan lengkap</button>
+            <button class="sugg">Update semua aplikasi pakai winget</button>
+            <button class="sugg">PC-ku lemot, tolong cari penyebabnya</button>
+            <button class="sugg">Bersihkan file sampah dan temp</button>
+            <button class="sugg">Internet sering putus, tolong diagnosa</button>
+            <button class="sugg">Ambil screenshot dan jelaskan apa yang ada di layarku</button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="composer-wrap">
+        <div id="attachments" class="attachments"></div>
+        <div class="composer">
+          <button id="attachBtn" class="btn-icon" title="Lampirkan gambar">📎</button>
+          <input id="fileInput" type="file" accept="image/*" multiple hidden />
+          <textarea id="input" rows="1" placeholder="Suruh aku ngapain di PC-mu… (Enter kirim, Shift+Enter baris baru)"></textarea>
+          <button id="sendBtn" class="btn-send" title="Kirim">➤</button>
+          <button id="stopBtn" class="btn-stop hidden" title="Hentikan">■</button>
+        </div>
+        <div class="composer-hint">AI bisa salah. Periksa setiap aksi sebelum klik <b>Jalankan</b>.</div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Pengaturan -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>⚙️ Pengaturan</h2>
+        <button class="btn-icon" data-close>✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>API Key DeepSeek</span>
+          <input id="sApiKey" type="password" placeholder="sk-..." autocomplete="off" />
+          <small>Ambil di <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com/api_keys</a>. Disimpan hanya di PC ini.</small>
+        </label>
+        <div class="row">
+          <label class="field grow">
+            <span>Model</span>
+            <input id="sModel" list="modelList" placeholder="deepseek-flash" />
+            <datalist id="modelList"></datalist>
+          </label>
+          <button id="loadModelsBtn" class="btn-ghost small">Muat daftar</button>
+        </div>
+        <div id="balanceInfo" class="muted small"></div>
+        <label class="field">
+          <span>Base URL</span>
+          <input id="sBaseUrl" placeholder="https://api.deepseek.com" />
+        </label>
+        <div class="row">
+          <label class="check">
+            <input id="sThinking" type="checkbox" />
+            <span>Mode berpikir (thinking): lebih pintar, sedikit lebih lambat</span>
+          </label>
+        </div>
+        <label class="field">
+          <span>Tingkat berpikir</span>
+          <select id="sEffort">
+            <option value="low">Rendah (cepat)</option>
+            <option value="high">Tinggi (disarankan)</option>
+            <option value="max">Maksimal</option>
+          </select>
+        </label>
+        <div class="field">
+          <span>Mode izin aksi</span>
+          <label class="radio"><input type="radio" name="approval" value="ask" /> <b>Tanya semua</b>: setiap aksi harus kamu setujui</label>
+          <label class="radio"><input type="radio" name="approval" value="smart" /> <b>Pintar (disarankan)</b>: lihat-lihat otomatis, aksi yang mengubah PC minta izin</label>
+          <label class="radio danger"><input type="radio" name="approval" value="auto" /> <b>Full otomatis</b>: AI langsung eksekusi tanpa tanya ⚠️ berisiko</label>
+        </div>
+        <div class="row">
+          <label class="field grow">
+            <span>Maks langkah per pesan</span>
+            <input id="sMaxSteps" type="number" min="1" max="500" />
+          </label>
+          <label class="field grow">
+            <span>Timeout perintah (detik)</span>
+            <input id="sTimeout" type="number" min="10" max="7200" />
+          </label>
+          <label class="field grow">
+            <span>Screenshot diingat</span>
+            <input id="sKeepImages" type="number" min="0" max="20" />
+          </label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span id="settingsMsg" class="muted small"></span>
+        <button id="saveSettingsBtn" class="btn-primary">Simpan</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="lightbox" class="lightbox hidden"><img alt="" /></div>
+
+  <script src="/markdown.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
