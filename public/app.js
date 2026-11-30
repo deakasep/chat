@@ -190,6 +190,7 @@
     mouse: ['🖱️', 'Mouse', (a) => `${a.action} (${a.x ?? ''}, ${a.y ?? ''})${a.x2 != null ? ` → (${a.x2}, ${a.y2})` : ''}${a.amount ? ' ' + a.amount : ''}`],
     keyboard: ['⌨️', 'Keyboard', (a) => (a.action === 'keys' ? a.keys : `ketik: ${a.text}`)],
     wait: ['⏳', 'Tunggu', (a) => `${a.seconds} detik`],
+    check_code: ['🧪', 'Cek kode', (a) => a.path],
   };
 
   function argsDetail(name, a) {
@@ -206,6 +207,21 @@
     }
   }
 
+  // Tampilan perubahan kode: merah = dihapus, hijau = ditambah
+  function makeDiff(a) {
+    const pre = h('pre', 'tool-args diff');
+    const edits = Array.isArray(a.edits) && a.edits.length ? a.edits : [{ old_text: a.old_text, new_text: a.new_text, replace_all: a.replace_all }];
+    let html = `<span class="diff-file">📄 ${esc(a.path || '')}</span>\n`;
+    edits.forEach((e, i) => {
+      if (edits.length > 1) html += `\n<span class="diff-hunk">@@ Perubahan ${i + 1}${e.replace_all ? ' (semua kemunculan)' : ''}</span>\n`;
+      else if (e.replace_all) html += `<span class="diff-hunk">@@ semua kemunculan</span>\n`;
+      for (const l of String(e.old_text ?? '').split('\n')) html += `<span class="del">- ${esc(l)}</span>`;
+      for (const l of String(e.new_text ?? '').split('\n')) html += `<span class="add">+ ${esc(l)}</span>`;
+    });
+    pre.innerHTML = html;
+    return pre;
+  }
+
   function makeToolCard(id, name, args) {
     const [ic, label, sumFn] = TOOL_META[name] || ['🔧', name, () => ''];
     const el = h('div', 'tool collapsed');
@@ -216,7 +232,9 @@
     const body = h('div', 'tool-body');
     if (args?.reason) body.append(h('div', 'tool-reason', '💬 ' + esc(args.reason)));
     const detail = argsDetail(name, args || {});
-    if (detail) {
+    if (name === 'edit_file') {
+      body.append(makeDiff(args || {}));
+    } else if (detail) {
       const pre = h('pre', 'tool-args');
       pre.textContent = detail;
       body.append(pre);

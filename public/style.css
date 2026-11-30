@@ -184,3 +184,9 @@ details.think .think-body { padding: 0 14px 10px; color: #9aa1b3; font-size: 13.
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: #2c3242; border-radius: 9px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+.diff .del { display: block; background: rgba(239,83,80,.13); color: #ffb4b0; }
+.diff .add { display: block; background: rgba(47,191,113,.13); color: #9df0c2; }
+.diff .diff-file { color: var(--text); font-weight: 600; }
+.diff .diff-hunk { color: #7fa7ff; }
+.diff { white-space: pre; }

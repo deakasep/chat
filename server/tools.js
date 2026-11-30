@@ -67,14 +67,34 @@ const TOOL_DEFS = [
   ),
   fn(
     'edit_file',
-    'Ganti sebagian isi file teks: old_text (harus persis dan unik) diganti new_text.',
+    'Edit sebagian isi file teks/kode (Python, JS, dll.) dengan cari-ganti persis. Pakai "old_text"+"new_text" untuk satu perubahan, atau "edits" untuk beberapa perubahan sekaligus di file yang sama. old_text harus disalin PERSIS dari file (tanpa nomor baris dari read_file) dan harus unik, kecuali replace_all=true.',
     {
       path: { type: 'string' },
-      old_text: { type: 'string' },
-      new_text: { type: 'string' },
+      old_text: { type: 'string', description: 'Teks lama yang diganti (persis, termasuk spasi/indentasi).' },
+      new_text: { type: 'string', description: 'Teks pengganti.' },
+      replace_all: { type: 'boolean', description: 'Ganti semua kemunculan old_text (default false).' },
+      edits: {
+        type: 'array',
+        description: 'Beberapa perubahan sekaligus, dijalankan berurutan.',
+        items: {
+          type: 'object',
+          properties: {
+            old_text: { type: 'string' },
+            new_text: { type: 'string' },
+            replace_all: { type: 'boolean' },
+          },
+          required: ['old_text', 'new_text'],
+        },
+      },
       reason: { type: 'string' },
     },
-    ['path', 'old_text', 'new_text', 'reason']
+    ['path', 'reason']
+  ),
+  fn(
+    'check_code',
+    'Cek apakah file kode valid (cek sintaks): .py (python py_compile), .js/.mjs/.cjs (node --check), .json, .ps1 (parser PowerShell). Jalankan SETELAH mengedit kode.',
+    { path: { type: 'string' } },
+    ['path']
   ),
   fn(
     'delete_path',
@@ -133,7 +153,7 @@ const TOOL_DEFS = [
 ];
 
 // ---------- Aturan izin ----------
-const READ_ONLY_TOOLS = new Set(['system_info', 'list_dir', 'read_file', 'search_files', 'screenshot', 'wait']);
+const READ_ONLY_TOOLS = new Set(['system_info', 'list_dir', 'read_file', 'search_files', 'screenshot', 'wait', 'check_code']);
 
 const DANGER_RE =
   /(\b(remove|set|new|stop|start|restart|install|uninstall|update|enable|disable|clear|move|copy|rename|add|invoke|register|unregister|suspend|resume|mount|dismount|initialize|repair|reset|import|export|expand|compress|out-file|tee-object|format-volume|format-disk)-|\biex\b|\bdel\b|\berase\b|\brd\b|\brm\b|\brmdir\b|\bmkdir\b|\bmd\b|shutdown|logoff|bcdedit|diskpart|bootrec|takeown|icacls|cacls|cipher|\breg\s+(add|delete|import|load|restore|copy)|\bnet\s+(user|stop|start|localgroup|share)|\bsc(\.exe)?\s+(stop|start|delete|config|create)|\bwinget\s+(install|uninstall|upgrade\s+\S|import|source)|\bchoco\b|\bscoop\b|\bmsiexec\b|\bsfc\b|\bdism\b|\bchkdsk\s+\S|ipconfig\s+\/(release|renew)|netsh\s+\S+\s+(set|add|delete|reset)|\bpowercfg\s+\/(change|setactive|delete|h)|>|\.(stop|start|kill|delete|remove|terminate|uninstall|setvalue|setinfo|create|invoke|put|write\w*|move\w*|copy\w*|change\w*|append\w*|replace)\s*\(|::|&\s*["'$({]|`)/i;
@@ -161,8 +181,8 @@ function isReadOnlyCommand(cmd) {
 
 function needsApproval(name, args, mode) {
   if (mode === 'auto') return false;
-  if (mode === 'ask') return name !== 'wait';
-  // smart
+  if (mode === 'ask') return !['wait', 'check_code'].includes(name);
+  // smart: write_file / edit_file SELALU minta izin
   if (READ_ONLY_TOOLS.has(name)) return false;
   if (name === 'run_powershell') return !isReadOnlyCommand(String(args.command || ''));
   return true;
@@ -185,6 +205,21 @@ function fmtSize(n) {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i ? n.toFixed(1) : n) + ' ' + u[i];
 }
+
+// Cadangkan file ke data/backups/<tanggal>/ supaya folder proyek tidak penuh file .bak
+async function backupFile(file) {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const dir = path.join(storage.DATA_DIR, 'backups', `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+  await fsp.mkdir(dir, { recursive: true });
+  const flat = file.replace(/[:\\/]+/g, '_').replace(/^_+/, '').slice(-150);
+  const dest = path.join(dir, `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${String(d.getMilliseconds()).padStart(3, "0")}_${flat}`);
+  await fsp.copyFile(file, dest);
+  return dest;
+}
+
+const CODE_EXT = new Set(['.py', '.js', '.mjs', '.cjs', '.json', '.ps1']);
+const codeHint = (file) => (CODE_EXT.has(path.extname(file).toLowerCase()) ? '\nSaran: jalankan check_code untuk memastikan tidak ada error sintaks.' : '');
 
 function wildcardToRegex(p) {
   const esc = p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
@@ -311,26 +346,64 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
       const file = expandPath(args.path);
       await fsp.mkdir(path.dirname(file), { recursive: true });
       let backup = '';
+      let content = String(args.content ?? '');
       if (fs.existsSync(file)) {
-        const bak = file + '.bak';
-        await fsp.copyFile(file, bak);
-        backup = ` (file lama dicadangkan ke ${bak})`;
+        backup = ` (file lama dicadangkan ke ${await backupFile(file)})`;
+        // pertahankan gaya akhir baris (CRLF) file lama
+        const old = await fsp.readFile(file, 'utf8');
+        if (old.includes('\r\n') && !content.includes('\r\n')) content = content.replace(/\n/g, '\r\n');
       }
-      await fsp.writeFile(file, String(args.content ?? ''), 'utf8');
-      return { text: `Berhasil menulis ${file}${backup}` };
+      await fsp.writeFile(file, content, 'utf8');
+      return { text: `Berhasil menulis ${file}${backup}` + codeHint(file) };
     }
 
     case 'edit_file': {
       const file = expandPath(args.path);
-      const s = await fsp.readFile(file, 'utf8');
-      const oldT = String(args.old_text ?? '');
-      if (!oldT) throw new Error('old_text kosong');
-      const count = s.split(oldT).length - 1;
-      if (count === 0) throw new Error('old_text tidak ditemukan di file. Baca file dulu dan salin teksnya persis.');
-      if (count > 1) throw new Error(`old_text ditemukan ${count} kali. Tambahkan teks di sekitarnya supaya unik.`);
-      await fsp.copyFile(file, file + '.bak');
-      await fsp.writeFile(file, s.replace(oldT, () => String(args.new_text ?? '')), 'utf8');
-      return { text: `Berhasil mengedit ${file} (cadangan: ${file}.bak)` };
+      const raw = await fsp.readFile(file, 'utf8');
+      const bom = raw.startsWith('﻿') ? '﻿' : '';
+      const crlf = raw.includes('\r\n');
+      let s = bom ? raw.slice(1) : raw;
+      if (crlf) s = s.replace(/\r\n/g, '\n');
+      const edits = Array.isArray(args.edits) && args.edits.length
+        ? args.edits
+        : [{ old_text: args.old_text, new_text: args.new_text, replace_all: args.replace_all }];
+      let changed = 0;
+      edits.forEach((e, i) => {
+        const tag = edits.length > 1 ? `Edit #${i + 1}: ` : '';
+        const oldT = String(e.old_text ?? '').replace(/\r\n/g, '\n');
+        const newT = String(e.new_text ?? '').replace(/\r\n/g, '\n');
+        if (!oldT) throw new Error(tag + 'old_text kosong');
+        const count = s.split(oldT).length - 1;
+        if (count === 0) throw new Error(tag + 'old_text tidak ditemukan di file. Baca file dulu (read_file) dan salin teksnya persis, tanpa nomor baris.');
+        if (count > 1 && !e.replace_all) throw new Error(`${tag}old_text ditemukan ${count} kali. Tambahkan teks di sekitarnya supaya unik, atau pakai replace_all.`);
+        s = e.replace_all ? s.split(oldT).join(newT) : s.replace(oldT, () => newT);
+        changed += e.replace_all ? count : 1;
+      });
+      const bak = await backupFile(file);
+      if (crlf) s = s.replace(/\n/g, '\r\n');
+      await fsp.writeFile(file, bom + s, 'utf8');
+      return { text: `Berhasil mengedit ${file} (${changed} perubahan). Cadangan: ${bak}` + codeHint(file) };
+    }
+
+    case 'check_code': {
+      const file = expandPath(args.path);
+      if (!fs.existsSync(file)) throw new Error('File tidak ada: ' + file);
+      const ext = path.extname(file).toLowerCase();
+      if (ext === '.json') {
+        try { JSON.parse((await fsp.readFile(file, 'utf8')).replace(/^﻿/, '')); return { text: '✅ JSON valid.' }; }
+        catch (e) { return { text: '❌ JSON tidak valid: ' + e.message, isError: true }; }
+      }
+      let script;
+      if (['.js', '.mjs', '.cjs'].includes(ext)) script = IS_WIN ? 'node --check $env:AGENT_FILE 2>&1' : 'node --check "$AGENT_FILE" 2>&1';
+      else if (ext === '.py') script = IS_WIN
+        ? '$py = if (Get-Command py -ErrorAction SilentlyContinue) { "py" } else { "python" }; & $py -m py_compile $env:AGENT_FILE 2>&1'
+        : 'python3 -m py_compile "$AGENT_FILE" 2>&1';
+      else if (ext === '.ps1' && IS_WIN) script = '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:AGENT_FILE, [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { "Baris $($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }';
+      else return { text: `Belum ada pemeriksa sintaks untuk file ${ext}. Coba jalankan program/test-nya lewat run_powershell.` };
+      const r = await runPowerShell(script, { env: { AGENT_FILE: file }, timeoutSec: 120, signal });
+      return r.code === 0
+        ? { text: '✅ Sintaks valid: ' + file }
+        : { text: '❌ Ada error:\n' + r.output.trim(), isError: true };
     }
 
     case 'delete_path': {

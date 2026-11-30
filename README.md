@@ -88,6 +88,13 @@ Yang akan terjadi:
    - **❌ Tolak** kalau tidak. Bisa juga tulis alasan di kolom sebelah, misalnya "jangan hapus folder itu", dan AI akan menyesuaikan.
 4. Tombol **■** (stop) menghentikan AI kapan saja, termasuk perintah yang sedang berjalan.
 
+**Mengedit kode (Python, JS, dll.):**
+- Contoh perintah: *"Di file C:\Proyek\app.py, tambahkan validasi input di fungsi login"* atau *"Perbaiki error di bot.js"*.
+- AI membaca file dulu, lalu mengusulkan perubahan. Kartu izin menampilkan **diff**: 🟥 baris dihapus, 🟩 baris ditambah.
+- Perubahan **baru disimpan setelah kamu klik ✅ Jalankan**. Edit file selalu minta izin di mode Tanya semua dan mode Pintar.
+- Setelah edit, AI mengecek sintaks otomatis (🧪 Cek kode) untuk `.py`, `.js`, `.json`, dan `.ps1`.
+- File lama selalu dicadangkan di `data/backups/`. Kalau hasilnya tidak sesuai, minta AI: *"kembalikan file app.py dari backup terakhir"*.
+
 **Fitur lain:**
 - 📎 Lampirkan gambar, paste (Ctrl+V) screenshot, atau drag & drop gambar ke chat.
 - Riwayat chat tersimpan di sidebar kiri.
@@ -100,7 +107,7 @@ Yang akan terjadi:
 - Server **hanya bisa diakses dari PC ini** (`127.0.0.1`). HP atau laptop lain di WiFi yang sama tidak bisa mengakses.
 - Website lain juga diblokir dari mengakses server ini.
 - **API key, riwayat chat, dan screenshot** disimpan di folder `data/` di PC kamu. Folder itu **tidak ikut ke GitHub** (sudah ada di `.gitignore`). **Jangan pernah meng-upload folder `data/`**, karena repo ini public.
-- File yang ditulis atau diedit AI otomatis dicadangkan sebagai `.bak`.
+- File yang ditulis atau diedit AI otomatis dicadangkan di folder `data/backups/<tanggal>/`.
 - AI sudah diberi aturan: **tidak boleh update driver, BIOS, atau Boot Camp**, tidak boleh menyentuh partisi macOS, dan tidak boleh mematikan antivirus tanpa izin. Di Mac Boot Camp, driver harus dari Apple.
 - Sebelum perubahan besar, minta AI membuat **System Restore Point**: "buat restore point dulu".
 - Tetap **baca setiap perintah sebelum klik Jalankan**. AI bisa salah.

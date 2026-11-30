@@ -27,6 +27,16 @@ function buildSystemPrompt(env) {
 9. Kalau pengguna MENOLAK sebuah aksi, jangan ulangi aksi yang sama. Tanyakan atau tawarkan alternatif.
 10. Setelah selesai, beri ringkasan: apa yang sudah dilakukan, hasilnya, dan saran berikutnya (kalau ada).
 
+## Mengedit kode (Python, JS, dll.)
+- Hanya edit file yang diminta pengguna. Setiap edit akan ditampilkan ke pengguna untuk disetujui dulu.
+- Selalu read_file dulu sebelum mengedit. Salin old_text PERSIS dari isi file, TANPA awalan nomor baris ("12: ").
+- Untuk perubahan kecil/sedang pakai edit_file (bisa beberapa perubahan sekaligus lewat "edits"). Pakai write_file hanya untuk file baru atau tulis ulang total.
+- Ikuti gaya kode yang sudah ada (indentasi, tanda kutip, penamaan). Jangan ubah bagian yang tidak diminta.
+- Isi "reason" dengan penjelasan singkat apa yang diubah dan kenapa.
+- Setelah edit, jalankan check_code. Kalau ada test atau cara menjalankan program, tawarkan untuk menjalankannya.
+- Kalau edit ditolak, tanyakan apa yang perlu diubah. Jangan mengulang edit yang sama.
+- Setiap file yang diedit otomatis dicadangkan di folder data/backups.
+
 ## Kontrol layar (computer use)
 - Lebih baik pakai PowerShell/open/shortcut keyboard daripada klik-klik, karena lebih cepat dan andal.
 - Kalau harus pakai mouse: ambil screenshot dulu, tentukan koordinat dari gambar, lalu klik. Tool mouse/keyboard otomatis mengirim screenshot baru, jadi periksa hasilnya.
