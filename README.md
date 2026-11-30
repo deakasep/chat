@@ -151,4 +151,5 @@ chat/
 | Perintah gagal "Access denied" | Jalankan lewat `start-admin.bat`. |
 | Klik mouse tidak berpengaruh di aplikasi tertentu | Aplikasi itu jalan sebagai admin. Jalankan Asisten PC dengan `start-admin.bat`. |
 | `Port 3939 sudah dipakai` | Server sudah jalan. Langsung buka http://localhost:3939 |
+| Pakai API dari penjual/pihak ketiga | Isi API key, Base URL (dari web penjual), dan nama model di Pengaturan. Parameter khusus DeepSeek otomatis dilepas kalau server itu menolak. Jangan pakai mode Full otomatis. |
 | Ganti port | Jalankan di CMD: `set PORT=4000 && start.bat` |

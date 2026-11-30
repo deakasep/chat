@@ -73,21 +73,56 @@ function buildApiMessages(messages, { keepImages = 3, thinking = true } = {}) {
 }
 
 // Baca stream SSE dari DeepSeek
-async function streamCompletion(settings, body, signal, onEvent) {
-  const res = await fetch(settings.baseUrl + '/chat/completions', {
+// Base URL yang ternyata tidak menerima parameter khusus DeepSeek (thinking, reasoning_effort, dll.)
+const compatUrls = new Set();
+
+function stripDeepSeekExtras(body) {
+  const b = { ...body };
+  delete b.thinking;
+  delete b.reasoning_effort;
+  delete b.stream_options;
+  b.messages = b.messages.map((m) => {
+    if (!('reasoning_content' in m)) return m;
+    const { reasoning_content, ...rest } = m;
+    return rest;
+  });
+  return b;
+}
+
+async function postChat(settings, body, signal) {
+  return fetch(settings.baseUrl + '/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + settings.apiKey },
     body: JSON.stringify(body),
     signal,
   });
+}
+
+// Baca stream SSE dari DeepSeek (atau API lain yang formatnya sama)
+async function streamCompletion(settings, body, signal, onEvent) {
+  const isOfficial = /(^|\.)deepseek\.com$/i.test(new URL(settings.baseUrl).hostname);
+  let res;
+  if (compatUrls.has(settings.baseUrl)) {
+    res = await postChat(settings, stripDeepSeekExtras(body), signal);
+  } else {
+    res = await postChat(settings, body, signal);
+    // Server pihak ketiga sering menolak parameter khusus DeepSeek: coba lagi tanpa parameter itu
+    if (!isOfficial && [400, 422].includes(res.status)) {
+      await res.text().catch(() => '');
+      const retry = await postChat(settings, stripDeepSeekExtras(body), signal);
+      if (retry.ok) compatUrls.add(settings.baseUrl);
+      res = retry;
+    }
+  }
   if (!res.ok) {
     let text = await res.text().catch(() => '');
     try { text = JSON.parse(text).error?.message || text; } catch {}
     const hint =
       res.status === 401 ? ' (API key salah)' :
-      res.status === 402 ? ' (saldo DeepSeek habis, isi saldo di platform.deepseek.com)' :
+      res.status === 402 ? ' (saldo/kuota API habis)' :
+      res.status === 404 ? ' (alamat tidak ditemukan: cek Base URL, mungkin perlu /v1 di akhir, dan cek nama model)' :
       res.status === 429 ? ' (terlalu banyak request, tunggu sebentar)' : '';
-    throw new Error(`DeepSeek error ${res.status}${hint}: ${String(text).slice(0, 800)}`);
+    throw new Error(`API error ${res.status}${hint}: ${String(text).slice(0, 800)}`);
   }
 
   const msg = { role: 'assistant', content: '', reasoning_content: '', tool_calls: [] };

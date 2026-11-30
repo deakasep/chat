@@ -69,7 +69,8 @@ function saveSettings(patch) {
   next.stopWhenBudgetExceeded = !!next.stopWhenBudgetExceeded;
   if (!['ask', 'smart', 'auto'].includes(next.approvalMode)) next.approvalMode = 'smart';
   next.thinking = !!next.thinking;
-  next.baseUrl = String(next.baseUrl || DEFAULT_SETTINGS.baseUrl).replace(/\/+$/, '');
+  next.baseUrl = String(next.baseUrl || DEFAULT_SETTINGS.baseUrl).trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+  if (!/^https?:\/\//i.test(next.baseUrl)) next.baseUrl = 'https://' + next.baseUrl;
   writeJson(SETTINGS_FILE, next);
   return next;
 }
