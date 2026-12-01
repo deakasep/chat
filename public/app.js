@@ -74,6 +74,7 @@
   function newChat() {
     if (state.running) return;
     state.chat = null;
+    state.streamChatId = null;
     history.replaceState(null, '', location.pathname);
     state.cards.clear();
     els.messages.innerHTML = '';
@@ -92,6 +93,9 @@
     els.title.textContent = c.title;
     renderAll();
     renderChatList();
+    // Chat ini masih diproses di server (mis. dibuka dari perangkat/tab lain, atau tadi di-refresh):
+    // sambung ke prosesnya dan tampilkan lanjutannya secara langsung.
+    if (c.running) attachStream(id, { resume: true });
   }
 
   // ---------------- Render pesan ----------------
@@ -332,6 +336,7 @@
     els.send.classList.toggle('hidden', on);
     els.stop.classList.toggle('hidden', !on);
     els.newChat.disabled = on;
+    els.stop.title = on ? 'Hentikan (berlaku walau dari tab lain)' : '';
   }
 
   async function sendMessage(textArg) {
@@ -352,50 +357,94 @@
     setRunning(true);
 
     const chatId = state.chat.id;
-    let res;
     try {
-      res = await fetch(`/api/chats/${chatId}/send`, {
+      const r = await fetch(`/api/chats/${chatId}/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, images }),
       });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        showError(j.error || 'HTTP ' + r.status);
+        setRunning(false);
+        return;
+      }
     } catch (e) {
       showError('Tidak bisa terhubung ke server lokal: ' + e.message);
       setRunning(false);
       return;
     }
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      showError(j.error || 'HTTP ' + res.status);
-      setRunning(false);
-      return;
-    }
+    // Proses AI jalan di server; kita cuma "menonton" lewat stream yang bisa disambung ulang.
+    await attachStream(chatId, { resume: true });
+  }
 
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let idx;
-        while ((idx = buf.indexOf('\n\n')) >= 0) {
-          const block = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
-          for (const line of block.split('\n')) {
-            if (line.startsWith('data: ')) {
-              try { handleEvent(JSON.parse(line.slice(6))); } catch (e) { console.error(e); }
+  // Menonton giliran yang berjalan di server. Kalau koneksi ke server lokal terputus
+  // (mis. PC sempat tidur / tab di-refresh), otomatis menyambung lagi dari event terakhir,
+  // tanpa kehilangan progres — persis seperti membuka ulang jendela yang sama.
+  async function attachStream(chatId, { resume }) {
+    state.streamChatId = chatId;
+    state.streamFinished = false;
+    state.lastSeq = 0;
+    state.resumeArmed = !!resume;
+    setRunning(true);
+    let misses = 0;
+    while (!state.streamFinished && state.streamChatId === chatId) {
+      let res;
+      try {
+        res = await fetch(`/api/chats/${chatId}/stream?from=${state.lastSeq}`);
+        if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+      } catch (e) {
+        if (++misses > 20) { showError('Terputus dari server lokal. Pastikan jendela server masih jalan, lalu muat ulang halaman.'); break; }
+        setNotice('Mencoba menyambung ke server lokal…');
+        await sleep(1500);
+        continue;
+      }
+      misses = 0;
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            for (const line of block.split('\n')) {
+              if (!line.startsWith('data: ')) continue;
+              let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+              if (state.streamChatId !== chatId) continue; // pindah chat → abaikan
+              if (typeof ev.seq === 'number') state.lastSeq = ev.seq;
+              handleEvent(ev);
             }
           }
         }
+      } catch {
+        /* koneksi stream putus di tengah → sambung lagi di iterasi berikutnya */
       }
-    } catch (e) {
-      showError('Koneksi terputus: ' + e.message);
+      // stream berakhir tapi giliran belum 'done' → sambung ulang dari event terakhir
+      if (!state.streamFinished && state.streamChatId === chatId) { await sleep(800); }
     }
-    finishSegment();
-    setRunning(false);
-    loadChats();
+    if (state.streamChatId === chatId) {
+      finishSegment();
+      setRunning(false);
+      state.streamChatId = null;
+      loadChats();
+    }
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function setNotice(text) {
+    if (!state.noticeEl || !state.noticeEl.isConnected) {
+      state.noticeEl = h('div', 'notice-box');
+      const host = state.turn?.isConnected ? state.turn : els.messages;
+      host.append(state.noticeEl);
+    }
+    state.noticeEl.textContent = '⏳ ' + text;
+    scrollBottom();
   }
 
   let renderPending = false;
@@ -437,6 +486,24 @@
 
   function handleEvent(ev) {
     switch (ev.type) {
+      case 'resume':
+        // Attach PERTAMA ke giliran berjalan: samakan tampilan dengan titik sinkron server,
+        // lalu event yang diputar ulang akan membangun kembali bagian in-flight.
+        if (state.resumeArmed) {
+          state.resumeArmed = false;
+          if (state.chat && typeof ev.base === 'number') {
+            state.chat.messages = state.chat.messages.slice(0, ev.base);
+          }
+          state.seg = null; state.turn = null; state.noticeEl = null; state.cards.clear();
+          renderAll();
+        }
+        break;
+      case 'idle':
+        state.streamFinished = true; // tidak ada giliran berjalan
+        break;
+      case 'waiting':
+        if (ev.waiting) setNotice('Koneksi putus — menunggu internet/server pulih (proses tetap jalan)…');
+        break;
       case 'user':
         state.noticeEl = null;
         state.chat.messages.push(ev.message);
@@ -512,16 +579,9 @@
           state.seg = null;
         }
         break;
-      case 'notice': {
-        if (!state.noticeEl || !state.noticeEl.isConnected) {
-          state.noticeEl = h('div', 'notice-box');
-          const host = state.turn?.isConnected ? state.turn : els.messages;
-          host.append(state.noticeEl);
-        }
-        state.noticeEl.textContent = '⏳ ' + ev.text;
-        scrollBottom();
+      case 'notice':
+        setNotice(ev.text);
         break;
-      }
       case 'usage':
         if (state.usageInfo) state.usageInfo.usage = ev.usage;
         updateUsageBadge();
@@ -534,6 +594,7 @@
         const u = sumUsage(msgs.slice(k + 1));
         if (u.requests && state.turn?.isConnected) { state.turn.append(turnFooter(u)); scrollBottom(); }
       }
+        state.streamFinished = true;
         if (ev.aborted) showError('⏹ Dihentikan.', true);
         loadUsage();
         break;
@@ -756,6 +817,7 @@
     $('#sSaver').checked = s.contextSaver !== false;
     $('#sSummary').value = s.summaryThreshold ?? 16000;
     $('#sRetry').value = String(s.autoRetry ?? 2);
+    $('#sOfflineWait').value = s.offlineWaitMinutes ?? 15;
     for (const r of document.querySelectorAll('input[name=approval]')) r.checked = r.value === s.approvalMode;
     $('#settingsMsg').textContent = '';
     els.modal.classList.remove('hidden');
@@ -791,6 +853,7 @@
       contextSaver: $('#sSaver').checked,
       summaryThreshold: $('#sSummary').value,
       autoRetry: $('#sRetry').value,
+      offlineWaitMinutes: $('#sOfflineWait').value,
     };
     try {
       state.settings = await api('/api/settings', { method: 'POST', body });
@@ -889,7 +952,8 @@
       els.lightbox.classList.add('hidden');
     }
   });
-  window.addEventListener('beforeunload', (e) => { if (state.running) { e.preventDefault(); e.returnValue = ''; } });
+  // Tidak perlu memperingatkan saat menutup: proses AI jalan di server lokal dan akan
+  // tetap berlanjut; buka lagi chat-nya nanti untuk melihat hasilnya.
 
   // ---------------- Mulai ----------------
   (async () => {

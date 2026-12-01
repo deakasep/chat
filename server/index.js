@@ -13,7 +13,73 @@ const HOST = '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 const env = defaultEnv();
-const runs = new Map(); // chatId -> { controller, approvals: Map(callId -> resolve) }
+const runs = new Map(); // chatId -> Run
+
+// Satu "Run" = satu giliran AI yang berjalan di server, LEPAS dari koneksi browser.
+// Event ditampung di buffer ber-nomor (seq) supaya tab yang menutup/refresh/putus
+// bisa menyambung ulang lewat /stream?from=<seq> tanpa kehilangan apa pun, dan
+// proses tetap jalan walau tidak ada browser yang menonton.
+const RUN_GRACE_MS = 120000; // simpan run 2 menit setelah selesai, untuk reconnect telat
+const EVENT_SOFT_CAP = 4000; // batasi buffer: delta kosmetik lama dibuang bila kebanyakan
+
+class Run {
+  constructor(chatId, base) {
+    this.chatId = chatId;
+    this.base = base; // jumlah pesan sebelum giliran ini (titik sinkron untuk reconnect)
+    this.controller = new AbortController();
+    this.approvals = new Map(); // callId -> resolve
+    this.events = []; // [{ seq, event }]
+    this.seq = 0;
+    this.subscribers = new Set(); // res SSE yang sedang menonton
+    this.status = 'running'; // running | awaiting | done
+    this.aborted = false;
+    this.startedAt = Date.now();
+    this.endedAt = 0;
+  }
+
+  emit(event) {
+    const item = { seq: ++this.seq, event };
+    this.events.push(item);
+    this._trim();
+    const line = 'data: ' + JSON.stringify({ seq: item.seq, ...event }) + '\n\n';
+    for (const res of this.subscribers) {
+      try { if (!res.writableEnded) res.write(line); } catch {}
+    }
+  }
+
+  // Buang delta kosmetik (content/reasoning/tool_output) yang lama bila buffer membengkak.
+  // Event struktural (assistant_end berisi pesan utuh, tool_end, dll.) selalu dipertahankan,
+  // jadi hasil reconnect tetap lengkap.
+  _trim() {
+    if (this.events.length <= EVENT_SOFT_CAP) return;
+    const cosmetic = new Set(['content', 'reasoning', 'tool_output']);
+    const target = Math.floor(EVENT_SOFT_CAP * 0.75);
+    let over = this.events.length - target;
+    if (over <= 0) return;
+    this.events = this.events.filter((it) => {
+      if (over > 0 && cosmetic.has(it.event.type)) { over--; return false; }
+      return true;
+    });
+  }
+
+  replay(res, from) {
+    for (const it of this.events) {
+      if (it.seq > from) res.write('data: ' + JSON.stringify({ seq: it.seq, ...it.event }) + '\n\n');
+    }
+  }
+}
+
+const SSE_HEADERS = {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-store',
+  Connection: 'keep-alive',
+  'X-Accel-Buffering': 'no',
+};
+
+function isRunLive(id) {
+  const run = runs.get(id);
+  return !!run && run.status !== 'done';
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -77,10 +143,13 @@ function serveStatic(req, res, urlPath) {
   });
 }
 
-async function handleSend(req, res, chatId) {
+// Mulai giliran baru: simpan pesan user, jalankan AI DI LATAR BELAKANG, balas cepat.
+// Browser lalu membuka /stream untuk menonton. Menutup browser tidak menghentikan proses.
+async function startRun(req, res, chatId) {
   const chat = storage.getChat(chatId);
   if (!chat) return send(res, 404, { error: 'Chat tidak ditemukan' });
-  if (runs.has(chatId)) return send(res, 409, { error: 'AI masih bekerja di chat ini' });
+  if (isRunLive(chatId)) return send(res, 409, { error: 'AI masih bekerja di chat ini' });
+  if (runs.has(chatId)) runs.delete(chatId); // run lama yang sudah selesai (masih dalam masa simpan)
 
   const body = await readBody(req);
   const text = String(body.text || '').trim();
@@ -88,55 +157,79 @@ async function handleSend(req, res, chatId) {
   for (const d of (body.images || []).slice(0, 10)) images.push(storage.saveDataUrlImage(d));
   if (!text && !images.length) return send(res, 400, { error: 'Pesan kosong' });
 
+  const base = chat.messages.length;
   const userMsg = { role: 'user', content: text, ts: Date.now() };
   if (images.length) userMsg.images = images;
   chat.messages.push(userMsg);
   if (chat.title === 'Chat baru') chat.title = (text || 'Gambar').replace(/\s+/g, ' ').slice(0, 48);
   storage.saveChat(chat);
 
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-store',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no',
-  });
-  const emit = (ev) => {
-    if (!res.writableEnded) res.write('data: ' + JSON.stringify(ev) + '\n\n');
-  };
-  emit({ type: 'user', message: userMsg, title: chat.title });
-
-  const controller = new AbortController();
-  const run = { controller, approvals: new Map() };
+  const run = new Run(chatId, base);
   runs.set(chatId, run);
+  run.emit({ type: 'user', message: userMsg, title: chat.title });
+  runAgentBackground(chat, run);
 
-  const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 15000);
-  res.on('close', () => controller.abort());
-  controller.signal.addEventListener('abort', () => {
+  return send(res, 200, { ok: true, base });
+}
+
+function runAgentBackground(chat, run) {
+  const emit = (ev) => run.emit(ev);
+  run.controller.signal.addEventListener('abort', () => {
+    run.aborted = true;
     for (const resolve of run.approvals.values()) resolve({ approved: false, note: 'dihentikan' });
     run.approvals.clear();
   });
 
-  try {
-    await runAgent({
-      chat,
-      env,
-      emit,
-      signal: controller.signal,
-      requestApproval: (callId) =>
-        new Promise((resolve) => {
-          if (controller.signal.aborted) return resolve({ approved: false });
-          run.approvals.set(callId, resolve);
-          emit({ type: 'approval_needed', id: callId });
-        }),
+  runAgent({
+    chat,
+    env,
+    emit,
+    signal: run.controller.signal,
+    requestApproval: (callId) =>
+      new Promise((resolve) => {
+        if (run.controller.signal.aborted) return resolve({ approved: false });
+        run.approvals.set(callId, resolve);
+        run.status = 'awaiting';
+        emit({ type: 'approval_needed', id: callId });
+      }),
+  })
+    .catch((e) => {
+      if (!run.controller.signal.aborted) emit({ type: 'error', message: e.message || String(e) });
+    })
+    .finally(() => {
+      run.status = 'done';
+      run.endedAt = Date.now();
+      emit({ type: 'done', aborted: run.controller.signal.aborted });
+      for (const resolve of run.approvals.values()) resolve({ approved: false });
+      run.approvals.clear();
+      // tutup penonton yang tersisa sesaat setelah 'done' terkirim
+      setTimeout(() => { for (const res of run.subscribers) { try { res.end(); } catch {} } }, 1000);
+      // GC run setelah masa simpan, supaya reconnect telat masih bisa mengambil ekor
+      setTimeout(() => { if (runs.get(run.chatId) === run) runs.delete(run.chatId); }, RUN_GRACE_MS);
     });
-  } catch (e) {
-    if (!controller.signal.aborted) emit({ type: 'error', message: e.message || String(e) });
-  } finally {
-    clearInterval(ping);
-    runs.delete(chatId);
-    emit({ type: 'done', aborted: controller.signal.aborted });
-    res.end();
+}
+
+// Menonton giliran yang sedang berjalan. ?from=<seq> hanya mengirim event setelah seq itu,
+// jadi reconnect tidak mengulang yang sudah diterima. Diakhiri saat giliran 'done'.
+function handleStream(req, res, chatId, url) {
+  const run = runs.get(chatId);
+  res.writeHead(200, SSE_HEADERS);
+  if (!run) {
+    res.write('data: ' + JSON.stringify({ type: 'idle' }) + '\n\n');
+    return res.end();
   }
+  const from = Math.max(0, parseInt(url.searchParams.get('from'), 10) || 0);
+  res.write('data: ' + JSON.stringify({ type: 'resume', base: run.base, status: run.status }) + '\n\n');
+  run.replay(res, from);
+  if (run.status === 'done') {
+    res.write('data: ' + JSON.stringify({ type: 'done', aborted: run.aborted }) + '\n\n');
+    return res.end();
+  }
+  run.subscribers.add(res);
+  const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 15000);
+  const cleanup = () => { clearInterval(ping); run.subscribers.delete(res); };
+  res.on('close', cleanup); // menutup tab TIDAK membatalkan run; hanya berhenti menonton
+  res.on('error', cleanup);
 }
 
 async function route(req, res) {
@@ -192,10 +285,13 @@ async function route(req, res) {
     if (!storage.validId(id)) return send(res, 400, { error: 'ID tidak valid' });
     if (m === 'GET') {
       const c = storage.getChat(id);
-      return c ? send(res, 200, { ...c, running: runs.has(id) }) : send(res, 404, { error: 'Tidak ditemukan' });
+      if (!c) return send(res, 404, { error: 'Tidak ditemukan' });
+      const run = runs.get(id);
+      return send(res, 200, { ...c, running: isRunLive(id), runBase: run && run.status !== 'done' ? run.base : undefined });
     }
     if (m === 'DELETE') {
       runs.get(id)?.controller.abort();
+      runs.delete(id);
       storage.deleteChat(id);
       return send(res, 200, { ok: true });
     }
@@ -208,7 +304,11 @@ async function route(req, res) {
       return send(res, 200, { ok: true });
     }
   }
-  if ((mm = /^\/api\/chats\/([a-z0-9-]+)\/send$/.exec(p)) && m === 'POST') return handleSend(req, res, mm[1]);
+  if ((mm = /^\/api\/chats\/([a-z0-9-]+)\/send$/.exec(p)) && m === 'POST') return startRun(req, res, mm[1]);
+  if ((mm = /^\/api\/chats\/([a-z0-9-]+)\/stream$/.exec(p)) && m === 'GET') {
+    if (!storage.validId(mm[1])) return send(res, 400, { error: 'ID tidak valid' });
+    return handleStream(req, res, mm[1], url);
+  }
   if ((mm = /^\/api\/chats\/([a-z0-9-]+)\/stop$/.exec(p)) && m === 'POST') {
     runs.get(mm[1])?.controller.abort();
     return send(res, 200, { ok: true });
@@ -219,6 +319,7 @@ async function route(req, res) {
     const resolve = run?.approvals.get(b.callId);
     if (!resolve) return send(res, 404, { error: 'Tidak ada permintaan izin yang menunggu' });
     run.approvals.delete(b.callId);
+    run.status = 'running';
     resolve({ approved: !!b.approved, note: String(b.note || '').slice(0, 1000) });
     return send(res, 200, { ok: true });
   }

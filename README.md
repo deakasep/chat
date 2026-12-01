@@ -111,8 +111,16 @@ Yang akan terjadi:
 - **Riwayat dipangkas**: isi file dan output perintah yang sudah lama tidak dikirim ulang utuh, hanya ringkasannya.
 - **Ringkasan otomatis**: chat yang sangat panjang dirangkum sekali, jadi pesan berikutnya tetap hemat.
 - **Cari isi file (🔎)**: AI mencari kata kunci di dalam file proyek dulu, lalu hanya membaca bagian yang relevan.
-- **Server putus = token aman**: sebelum mengirim ulang, aplikasi mengecek server dulu (gratis, tanpa token). Kalau server mati lebih dari 1 menit, proses dihentikan. Jawaban yang sudah setengah masuk disimpan, tidak diulang dari awal. Ketik **lanjut** untuk meneruskan.
+- **Server putus = token aman**: sebelum mengirim ulang, aplikasi mengecek server dulu (gratis, tanpa token). Jawaban yang sudah setengah masuk disimpan, tidak diulang dari awal.
 - Semua bisa diatur di ⚙️ Pengaturan → 💡 Hemat token.
+
+**🔌 Tahan koneksi putus (seperti Claude app):**
+- **Proses jalan di server, bukan di browser.** Tampilan chat terhubung ke server lokal lewat localhost (tidak butuh internet). Yang butuh internet cuma server saat menelepon DeepSeek.
+- **Boleh tutup/refresh tab, proses tetap jalan.** Begitu kamu buka lagi chat-nya, aplikasi **menyambung ke proses yang sedang berjalan** dan menampilkan lanjutannya langsung, lengkap dengan riwayatnya. Ini juga memperbaiki kejadian "AI masih bekerja" yang menggantung.
+- **Internet putus → AI menjeda, bukan menyerah.** Saat koneksi hilang, AI menunggu sambil mengecek berkala (tanpa memakai token). Begitu internet kembali, pekerjaan **dilanjutkan otomatis**, kamu tidak perlu mengetik "lanjut". Lama tunggu diatur di Pengaturan (default 15 menit; 0 = langsung berhenti).
+- **Tombol ■ (hentikan) berlaku lintas-tab**, karena yang dihentikan adalah proses di server.
+- Catatan: selama internet benar-benar mati, AI memang berhenti "berpikir" sebentar (otaknya, DeepSeek, ada di internet), lalu lanjut saat koneksi kembali. Yang dijamin: tidak ada yang hilang dan tidak ada token terbuang untuk mengulang.
+- Tes otomatis: `npm test`.
 
 **Fitur lain:**
 - 📎 Lampirkan gambar, paste (Ctrl+V) screenshot, atau drag & drop gambar ke chat.

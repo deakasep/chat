@@ -56,14 +56,40 @@ async function pingServer(settings) {
   }
 }
 
-// Tunggu sampai server pulih (maks ~60 detik). Hanya ping, tidak memakai token.
+// Tunggu sampai server/internet pulih. Hanya ping (GET /models), TIDAK memakai token.
+// Lama tunggu = offlineWaitMinutes (default 15 menit); 0 = langsung menyerah.
+// Selama menunggu, giliran ini "jeda" dan proses TETAP hidup di server — begitu koneksi
+// kembali, pekerjaan dilanjutkan otomatis tanpa pengguna mengetik "lanjut".
+function waitMinutes(settings) {
+  const m = Number(settings.offlineWaitMinutes);
+  return Number.isFinite(m) ? Math.max(0, Math.min(120, m)) : 15;
+}
+
+const PING_INTERVAL_MS = Number(process.env.CHAT_PING_MS) || 5000;
+
 async function waitForServer(settings, signal, onEvent, why) {
-  for (let i = 0; i < 12 && !signal.aborted; i++) {
-    if (await pingServer(settings)) return true;
-    onEvent({ type: 'notice', text: `${why} Menunggu server pulih (cek tanpa memakai token)… ${(i + 1) * 5} detik` });
-    await sleep(5000, signal);
+  const rounds = Math.round((waitMinutes(settings) * 60 * 1000) / PING_INTERVAL_MS);
+  if (rounds <= 0) return false;
+  const started = Date.now();
+  const fmt = (s) => (s < 60 ? `${s} detik` : `${Math.floor(s / 60)} menit ${s % 60} detik`);
+  onEvent({ type: 'waiting', waiting: true });
+  for (let i = 0; i < rounds && !signal.aborted; i++) {
+    if (await pingServer(settings)) {
+      onEvent({ type: 'waiting', waiting: false });
+      return true;
+    }
+    const elapsed = Math.round((Date.now() - started) / 1000);
+    onEvent({ type: 'notice', text: `${why} Koneksi putus — menunggu internet/server pulih (tanpa memakai token)… ${fmt(elapsed)}` });
+    await sleep(PING_INTERVAL_MS, signal);
   }
+  onEvent({ type: 'waiting', waiting: false });
   return false;
+}
+
+function giveUpMsg(settings, status) {
+  const label = waitMinutes(settings) >= 1 ? `${waitMinutes(settings)} menit` : 'batas waktu';
+  const why = status ? `error ${status}` : 'koneksi terputus';
+  return `Server/internet tidak pulih dalam ${label} (${why}). Giliran dihentikan supaya token tidak terbuang; hasil sejauh ini tersimpan. Ketik "lanjut" saat koneksi sudah kembali.`;
 }
 
 class ApiError extends Error {
@@ -100,7 +126,7 @@ async function openCompletion(settings, body, signal, onEvent) {
   if (!official && !compat() && ([400, 422].includes(res.status) || isGatewayErr(res.status))) {
     await res.text().catch(() => '');
     if (isGatewayErr(res.status) && !(await waitForServer(settings, signal, onEvent, `Server error ${res.status}.`))) {
-      throw new ApiError(`Server tidak pulih dalam 1 menit (error ${res.status}). Dihentikan supaya token tidak terbuang. Ketik "lanjut" nanti.`, res.status);
+      throw new ApiError(giveUpMsg(settings, res.status), res.status);
     }
     onEvent({ type: 'notice', text: `Server membalas ${res.status}, mencoba lagi dalam mode kompatibel…` });
     res = await postChat(settings, stripDeepSeekExtras(body), signal);
@@ -111,7 +137,7 @@ async function openCompletion(settings, body, signal, onEvent) {
   for (let attempt = 1; attempt <= settings.autoRetry && isGatewayErr(res.status) && !signal.aborted; attempt++) {
     await res.text().catch(() => '');
     const ok = await waitForServer(settings, signal, onEvent, `Server error ${res.status}.`);
-    if (!ok || signal.aborted) throw new ApiError(`Server tidak pulih dalam 1 menit (error ${res.status}). Dihentikan supaya token tidak terbuang. Ketik "lanjut" nanti.`, res.status);
+    if (!ok || signal.aborted) throw new ApiError(giveUpMsg(settings, res.status), res.status);
     onEvent({ type: 'notice', text: `Server sudah merespons, kirim ulang (${attempt}/${settings.autoRetry})…` });
     res = await postChat(settings, compat() || !official ? stripDeepSeekExtras(body) : body, signal);
   }
@@ -294,6 +320,7 @@ async function runAgent(ctx) {
   await maybeSummarize(chat, settings, signal, emit);
   let noSaver = false; // dipakai kalau server menolak riwayat yang dipangkas
 
+  let autoContinues = 0; // batasi lanjut-otomatis setelah koneksi putus (anti-loop)
   for (let step = 0; step < settings.maxSteps; step++) {
     if (signal.aborted) return;
     const b = storage.getSettings();
@@ -351,23 +378,35 @@ async function runAgent(ctx) {
         }
         if (!isNetworkError(e)) throw e;
 
-        // Koneksi putus. Kalau jawaban teks sudah lumayan panjang, SIMPAN saja (jangan minta ulang dari awal = hemat token)
+        // Koneksi putus di tengah jawaban. Jawaban yang sudah masuk DISIMPAN (tidak diulang
+        // dari awal = hemat token). Lalu, bila masih dalam batas, tunggu koneksi dan LANJUTKAN
+        // otomatis dari situ — pengguna tidak perlu mengetik "lanjut".
         const p = e.partial;
         const partialTools = (p?.tool_calls || []).filter(Boolean).length;
         if (p && !partialTools && p.content.trim().length >= 150) {
-          const msg = { role: 'assistant', content: p.content + '\n\n_⚠️ Jawaban terputus karena koneksi. Ketik **lanjut** untuk meneruskan._', ts: Date.now() };
+          const msg = { role: 'assistant', content: p.content, ts: Date.now() };
           if (p.reasoning_content) msg.reasoning_content = p.reasoning_content;
           chat.messages.push(msg);
           storage.saveChat(chat);
           emit({ type: 'assistant_end', message: msg });
-          emit({ type: 'notice', text: 'Koneksi terputus, jawaban yang sudah masuk disimpan (tidak diulang dari awal supaya token tidak terbuang).' });
+          if (waitMinutes(b) > 0 && autoContinues < 8) {
+            const ok = await waitForServer(b, signal, emit, 'Jawaban terputus.');
+            if (signal.aborted) return;
+            if (ok) {
+              autoContinues++;
+              emit({ type: 'notice', text: 'Koneksi kembali — melanjutkan otomatis.' });
+              emit({ type: 'assistant_start', toolMode });
+              continue;
+            }
+          }
+          emit({ type: 'notice', text: 'Jawaban tersimpan sebagian. Ketik "lanjut" saat koneksi kembali untuk meneruskan.' });
           return;
         }
         if (attempt >= b.autoRetry) throw explainNetworkError(e);
         emit({ type: 'retry_reset' });
         const ok = await waitForServer(b, signal, emit, `Koneksi terputus (${netCode(e)}).`);
         if (signal.aborted) return;
-        if (!ok) throw new Error(`Server tidak bisa dihubungi selama 1 menit [${netCode(e)}]. Dihentikan supaya token tidak terbuang. Hasil sebelumnya tersimpan, ketik "lanjut" nanti.`);
+        if (!ok) throw new Error(giveUpMsg(b, 0) + ` [${netCode(e)}]`);
         emit({ type: 'notice', text: `Server sudah merespons, kirim ulang (${attempt + 1}/${b.autoRetry})…` });
         emit({ type: 'assistant_start', toolMode });
       }

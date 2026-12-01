@@ -126,6 +126,13 @@
         </div>
         <div class="row">
           <label class="field grow">
+            <span>Tunggu saat koneksi/internet putus (menit, 0 = langsung berhenti)</span>
+            <input id="sOfflineWait" type="number" min="0" max="120" step="1" />
+            <small>Saat internet putus, AI menjeda dan menunggu tanpa memakai token; begitu koneksi kembali, pekerjaan dilanjutkan otomatis. Proses tetap hidup di server walau browser ditutup.</small>
+          </label>
+        </div>
+        <div class="row">
+          <label class="field grow">
             <span>Maks langkah per pesan</span>
             <input id="sMaxSteps" type="number" min="1" max="500" />
           </label>

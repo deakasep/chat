@@ -33,6 +33,9 @@ const DEFAULT_SETTINGS = {
   contextSaver: true, // pangkas riwayat & hasil tools lama
   summaryThreshold: 16000, // ringkas otomatis bila riwayat lama > N token (0 = mati)
   autoRetry: 2, // coba ulang otomatis saat server/koneksi gangguan
+  // Saat internet/server putus, berapa menit AI menunggu pulih (sambil jeda, tanpa token)
+  // sebelum menyerah. Proses tetap hidup di server; lanjut otomatis begitu koneksi kembali.
+  offlineWaitMinutes: 15,
 };
 
 function readJson(file, fallback) {
@@ -76,6 +79,7 @@ function saveSettings(patch) {
   next.contextSaver = !!next.contextSaver;
   next.summaryThreshold = clampInt(next.summaryThreshold, 0, 1e6, 16000);
   next.autoRetry = clampInt(next.autoRetry, 0, 5, 2);
+  next.offlineWaitMinutes = clampInt(next.offlineWaitMinutes, 0, 120, 15);
   if (!['ask', 'smart', 'auto'].includes(next.approvalMode)) next.approvalMode = 'smart';
   next.thinking = !!next.thinking;
   next.baseUrl = String(next.baseUrl || DEFAULT_SETTINGS.baseUrl).trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');

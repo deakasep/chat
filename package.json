@@ -5,7 +5,8 @@
   "main": "server/index.js",
   "private": true,
   "scripts": {
-    "start": "node server/index.js"
+    "start": "node server/index.js",
+    "test": "node tests/integration.js"
   },
   "engines": {
     "node": ">=18"
